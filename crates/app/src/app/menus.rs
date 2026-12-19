@@ -1,0 +1,274 @@
+//! Dropdowns and right-click menus. One is open at a time; a click outside
+//! it, or Esc, closes it. Up/Down (or j/k) and Enter work too.
+
+use super::*;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum MenuAction {
+    /// Run a `:` command.
+    Run(String),
+    /// Open the command line with this typed, for a name or a path.
+    Prompt(String),
+    Cut(Pane),
+    Copy(Pane),
+    Paste(Pane),
+    SelectAll(Pane),
+    /// Ask again before deleting this request.
+    ConfirmDelete(String),
+    Close,
+}
+
+pub(super) struct MenuItem {
+    pub label: String,
+    /// Shown dimmed on the right: a shortcut.
+    pub hint: &'static str,
+    pub action: MenuAction,
+    /// Drawn in the error colour (delete).
+    pub danger: bool,
+}
+
+impl MenuItem {
+    fn new(label: impl Into<String>, action: MenuAction) -> Self {
+        Self { label: label.into(), hint: "", action, danger: false }
+    }
+    fn hint(mut self, hint: &'static str) -> Self {
+        self.hint = hint;
+        self
+    }
+    fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+}
+
+pub(super) struct PopupMenu {
+    /// Top-left corner, in window pixels.
+    pub at: gpui::Point<gpui::Pixels>,
+    pub title: Option<String>,
+    pub items: Vec<MenuItem>,
+    pub selected: usize,
+}
+
+const MENU_WIDTH: f32 = 240.;
+
+impl Qurir {
+    fn open_menu(&mut self, at: gpui::Point<gpui::Pixels>, title: Option<String>, items: Vec<MenuItem>) {
+        self.menu = Some(PopupMenu { at, title, items, selected: 0 });
+    }
+
+    /// The method button's list.
+    pub(super) fn open_method_menu(&mut self, at: gpui::Point<gpui::Pixels>) {
+        let items = crate::form::METHODS.iter().map(|m| MenuItem::new(*m, MenuAction::Run(format!("method {m}")))).collect();
+        self.open_menu(at, None, items);
+        let current = crate::form::METHODS.iter().position(|m| *m == self.method).unwrap_or(0);
+        if let Some(menu) = &mut self.menu {
+            menu.selected = current;
+        }
+    }
+
+    /// The sidebar's `+`.
+    pub(super) fn open_new_menu(&mut self, at: gpui::Point<gpui::Pixels>) {
+        let items = vec![
+            MenuItem::new("New request…", MenuAction::Prompt("new ".into())),
+            MenuItem::new("New request from curl", MenuAction::Run("curl new".into())),
+            MenuItem::new("Import from Postman…", MenuAction::Prompt("import ".into())),
+            MenuItem::new("Export to Postman", MenuAction::Run("export".into())),
+            MenuItem::new("Open another folder…", MenuAction::Prompt("open ".into())),
+        ];
+        self.open_menu(at, None, items);
+    }
+
+    /// Right-click on a request in the sidebar. It opens first, so every
+    /// item works on the request you clicked.
+    pub(super) fn open_request_menu(&mut self, id: String, at: gpui::Point<gpui::Pixels>) {
+        if self.current.as_deref() != Some(id.as_str()) {
+            self.open_request(Some(id.clone()));
+        }
+        let items = vec![
+            MenuItem::new("Send", MenuAction::Run("send".into())).hint("Ctrl-Enter"),
+            MenuItem::new("Rename…", MenuAction::Prompt(format!("rename {id}"))),
+            MenuItem::new("Duplicate", MenuAction::Run("duplicate".into())),
+            MenuItem::new("Copy as curl", MenuAction::Run("curl".into())),
+            MenuItem::new("Delete…", MenuAction::ConfirmDelete(id.clone())).danger(),
+        ];
+        self.open_menu(at, Some(id), items);
+    }
+
+    /// Right-click in a text pane.
+    pub(super) fn open_editor_menu(&mut self, pane: Pane, at: gpui::Point<gpui::Pixels>) {
+        let (rt, st) = (self.request_tab, self.response_tab);
+        let read_only = self.text_pane_mut(pane, rt, st).is_some_and(|p| p.editor.is_read_only());
+        let mut items = Vec::new();
+        if !read_only {
+            items.push(MenuItem::new("Cut", MenuAction::Cut(pane)).hint("Ctrl-X"));
+        }
+        items.push(MenuItem::new("Copy", MenuAction::Copy(pane)).hint("Ctrl-C"));
+        if !read_only {
+            items.push(MenuItem::new("Paste", MenuAction::Paste(pane)).hint("Ctrl-V"));
+        }
+        items.push(MenuItem::new("Select all", MenuAction::SelectAll(pane)).hint("Ctrl-A"));
+        if pane == Pane::Url {
+            items.push(MenuItem::new("Fill from curl on the clipboard", MenuAction::Run("curl paste".into())));
+        }
+        if pane == Pane::Response {
+            items.push(MenuItem::new("Save as sample", MenuAction::Run("sample".into())));
+            items.push(MenuItem::new("Save to file…", MenuAction::Prompt("saveas ".into())));
+        }
+        self.open_menu(at, None, items);
+    }
+
+    /// Asked before a request's file is deleted.
+    pub(super) fn confirm_delete(&mut self, id: String, at: gpui::Point<gpui::Pixels>) {
+        let items = vec![
+            MenuItem::new(format!("Delete {id}"), MenuAction::Run(format!("delete {id}"))).danger(),
+            MenuItem::new("Cancel", MenuAction::Close),
+        ];
+        self.open_menu(at, Some("Delete this request's file?".into()), items);
+        if let Some(menu) = &mut self.menu {
+            menu.selected = 1; // Enter alone doesn't delete
+        }
+    }
+
+    pub(super) fn menu_key(&mut self, key: KeyPress, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.menu.as_mut() else { return };
+        let len = menu.items.len();
+        match (key.key, key.ctrl) {
+            (Key::Esc, _) | (Key::Char('c' | '['), true) => self.menu = None,
+            (Key::Down | Key::Tab, false) | (Key::Char('j'), false) | (Key::Char('n'), true) => menu.selected = (menu.selected + 1) % len,
+            (Key::Up | Key::BackTab, _) | (Key::Char('k'), false) | (Key::Char('p'), true) => {
+                menu.selected = (menu.selected + len - 1) % len
+            }
+            (Key::Enter | Key::Char(' '), false) => {
+                let index = menu.selected;
+                self.choose_menu_item(index, window, cx);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn choose_menu_item(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.menu.take() else { return };
+        let at = menu.at;
+        let Some(item) = menu.items.into_iter().nth(index) else { return };
+        let (rt, st) = (self.request_tab, self.response_tab);
+        match item.action {
+            MenuAction::Run(command) => self.run_command(&command, window, cx),
+            MenuAction::Prompt(text) => self.open_command_line(text),
+            MenuAction::ConfirmDelete(id) => self.confirm_delete(id, at),
+            MenuAction::Close => {}
+            MenuAction::Cut(pane) | MenuAction::Copy(pane) | MenuAction::Paste(pane) | MenuAction::SelectAll(pane) => {
+                let action = item.action.clone();
+                self.move_pane(pane);
+                let Some(p) = self.text_pane_mut(pane, rt, st) else { return };
+                let mut clipboard = SystemClipboard(cx);
+                match action {
+                    MenuAction::Cut(_) => p.editor.menu_cut(&mut clipboard),
+                    MenuAction::Copy(_) => p.editor.menu_copy(&mut clipboard),
+                    MenuAction::Paste(_) => p.editor.menu_paste(&mut clipboard),
+                    _ => p.editor.menu_select_all(),
+                }
+                if let Some((start, end)) = p.editor.take_yank_highlight() {
+                    self.flash_yank(pane, start, end, cx);
+                }
+            }
+        }
+    }
+
+    /// The open menu, over a backdrop that closes it when clicked.
+    pub(super) fn render_menu(&self, window_size: gpui::Size<gpui::Pixels>, cx: &mut Context<Self>) -> Option<Div> {
+        let menu = self.menu.as_ref()?;
+        let t = &self.theme;
+        let row = self.settings.ui_font_size * 1.6;
+        let height = row * (menu.items.len() + usize::from(menu.title.is_some())) as f32 + 12.;
+        // Keep it inside the window.
+        let x = f32::from(menu.at.x).min(f32::from(window_size.width) - MENU_WIDTH - 8.).max(4.);
+        let y = f32::from(menu.at.y).min(f32::from(window_size.height) - height - 8.).max(4.);
+
+        let rows = menu.items.iter().enumerate().map(|(i, item)| {
+            let on = i == menu.selected;
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .h(px(row))
+                .px(px(10.))
+                .mx(px(4.))
+                .rounded(px(4.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(rgb(t.selection)))
+                .text_color(rgb(if item.danger {
+                    t.error
+                } else if on {
+                    t.fg
+                } else {
+                    t.muted
+                }))
+                .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
+                    if let Some(menu) = &mut this.menu {
+                        if menu.selected != i {
+                            menu.selected = i;
+                            cx.notify();
+                        }
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.choose_menu_item(i, window, cx);
+                        cx.notify();
+                    }),
+                )
+                .child(div().flex_1().truncate().child(item.label.clone()))
+                .child(div().text_color(rgb(t.muted)).child(item.hint))
+        });
+
+        let panel = div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(MENU_WIDTH))
+            .py(px(6.))
+            .bg(rgb(t.surface))
+            .border_1()
+            .border_color(rgb(t.border))
+            .rounded(px(6.))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()))
+            .children(
+                menu.title
+                    .clone()
+                    .map(|title| div().h(px(row)).px(px(14.)).flex().items_center().text_color(rgb(t.muted)).truncate().child(title)),
+            )
+            .children(rows);
+        Some(backdrop(cx, |this, _| this.menu = None).child(panel))
+    }
+}
+
+/// A transparent layer over the whole window: a click on it (any button)
+/// runs `close` and goes no further.
+pub(super) fn backdrop(cx: &mut Context<Qurir>, close: impl Fn(&mut Qurir, &mut Window) + 'static) -> Div {
+    let close = std::rc::Rc::new(close);
+    let right = close.clone();
+    div()
+        .absolute()
+        .inset_0()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                close(this, window);
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                right(this, window);
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        )
+}

@@ -20,6 +20,8 @@ pub enum PickerKind {
     History,
     Sample,
     Chain,
+    /// The command palette (Ctrl-Shift-P).
+    Command,
 }
 
 impl PickerKind {
@@ -34,6 +36,7 @@ impl PickerKind {
             PickerKind::History => "History",
             PickerKind::Sample => "Samples",
             PickerKind::Chain => "Chains",
+            PickerKind::Command => "Commands",
         }
     }
 }
@@ -121,6 +124,18 @@ impl Picker {
         self.matches.get(self.selected).map(|m| &self.items[m.item])
     }
 
+    /// The first row isible returns, so a click on row n picks match
+    /// irst_visible() + n.
+    pub fn first_visible(&self) -> usize {
+        self.selected.saturating_sub(VISIBLE_ROWS - 1)
+    }
+
+    pub fn select_row(&mut self, row: usize) {
+        if row < self.matches.len() {
+            self.selected = row;
+        }
+    }
+
     pub fn match_count(&self) -> usize {
         self.matches.len()
     }
@@ -128,7 +143,7 @@ impl Picker {
     /// The rows to draw, scrolled so the selection is visible: each item,
     /// whether it's selected, and which label characters matched.
     pub fn visible(&self) -> impl Iterator<Item = (&PickerItem, bool, &[usize])> {
-        let start = self.selected.saturating_sub(VISIBLE_ROWS - 1);
+        let start = self.first_visible();
         self.matches
             .iter()
             .enumerate()

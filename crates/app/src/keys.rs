@@ -27,11 +27,11 @@ pub fn to_key_press(stroke: &Keystroke) -> Option<KeyPress> {
         _ => None,
     };
     if let Some(key) = named {
-        return Some(KeyPress { key, ctrl: mods.control });
+        return Some(KeyPress { key, ctrl: mods.control, shift: mods.shift });
     }
     if mods.control {
         let c = if stroke.key == "space" { ' ' } else { single_char(&stroke.key)? };
-        return Some(KeyPress::ctrl(c.to_ascii_lowercase()));
+        return Some(KeyPress { shift: mods.shift, ..KeyPress::ctrl(c.to_ascii_lowercase()) });
     }
     let text = match (&stroke.key_char, stroke.key.as_str()) {
         (Some(text), _) => text.as_str(),

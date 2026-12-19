@@ -34,6 +34,11 @@ pub struct Settings {
     pub editor_font: String,
     pub editor_font_size: f32,
 
+    /// Vim keys in the editors. Off: a normal editor (type straight away,
+    /// Ctrl-C/V, Shift+arrows). New installs start with it off; a settings
+    /// file from before this option keeps vim on.
+    #[serde(default = "vim_for_older_files")]
+    pub vim: bool,
     pub relative_line_numbers: bool,
     /// Wrap long lines in the body and response instead of scrolling sideways.
     pub wrap: bool,
@@ -72,6 +77,7 @@ impl Default for Settings {
             ui_font_size: 16.0,
             editor_font: "Lilex Nerd Font Mono".into(),
             editor_font_size: 15.0,
+            vim: false,
             relative_line_numbers: true,
             wrap: false,
             highlight_yank: true,
@@ -87,6 +93,10 @@ impl Default for Settings {
             trusted_workspaces: Vec::new(),
         }
     }
+}
+
+fn vim_for_older_files() -> bool {
+    true
 }
 
 /// Fonts tried in order when the chosen one is not installed.
@@ -149,6 +159,15 @@ mod tests {
         assert_eq!(s.theme_mode, ThemeMode::Dark);
         assert_eq!(s.dark_theme, "Tokyo Night");
         assert_eq!(s.editor_font_size, 15.0);
+    }
+
+    #[test]
+    fn vim_is_off_for_new_installs_and_on_for_older_files() {
+        assert!(!Settings::default().vim);
+        let older: Settings = toml::from_str("theme_mode = \"dark\"").unwrap();
+        assert!(older.vim, "a file written before the option keeps vim");
+        let chosen: Settings = toml::from_str("vim = false").unwrap();
+        assert!(!chosen.vim);
     }
 
     #[test]

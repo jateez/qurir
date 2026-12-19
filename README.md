@@ -1,7 +1,8 @@
 # qurir
 
-A small, offline, keyboard-first API client. Native Windows app written in Rust
-with [GPUI](https://gpui.rs), with vim editing everywhere.
+A small, offline API client. Native Windows app written in Rust with
+[GPUI](https://gpui.rs). Use it with the mouse like any app, or turn on vim keys
+and never leave the keyboard.
 
 No accounts, no cloud, no telemetry. Your requests are plain YAML files in a
 folder you can keep in git.
@@ -12,8 +13,11 @@ folder you can keep in git.
   form, multipart with `name=@path` file uploads). Responses are pretty-printed
   and coloured. Large and binary responses are written to disk.
 - **Workspaces:** a folder of requests in the OpenCollection format, so the
-  same folder opens in Bruno or Vector. Postman collections and environments
-  can be imported.
+  same folder opens in Bruno or Vector.
+- **Postman, both ways:** import collections (with their saved examples) and
+  environments; export a workspace as a Postman v2.1 collection plus one file
+  per environment (:export, or the sidebar's **+**). Secret values are never
+  exported.
 - **Environments and variables:** `{{baseUrl}}`, plus `{{$uuid}}`,
   `{{$timestamp}}` and `{{$randomInt}}`. Secrets live in the Windows credential
   store, never in the workspace, and are masked on screen and in logs.
@@ -22,15 +26,36 @@ folder you can keep in git.
   across, so a login flow is one command.
 - **Samples:** save a request and its response for reference.
 - **History:** every send is kept, without auth headers or cookies.
-- **curl:** copy any request as curl, or paste a curl command to fill one in.
+- **curl:** copy any request as curl. Paste a curl command into the URL bar to
+  fill the request, or make a new request from one. If the paste includes the
+  response (`curl -i` or `curl -v` output), it shows and is kept as a sample.
 - **Scripts:** optional [Rhai](https://rhai.rs) scripts before a request and
   after the response. Off until you `:trust` the workspace.
 - **WSL-friendly:** paths like `/home/you/...`, `/mnt/c/...` and `wsl:~/...`
   work anywhere a path is asked for. The distro and home are settings.
 
-## Keys
+## Mouse and keys
 
-The usual vim modes, motions, text objects (`ciw`, `vi{`, `dit`, `yap`, ...),
+Everything has a button or a menu: the method dropdown, Send and Save, the
+environment and workspace switchers, **+** for new requests and imports,
+right-click on a request (rename, duplicate, copy as curl, delete) or in any
+text (cut, copy, paste, select all), and folders that fold. Editing works like
+any editor: type, Shift+arrows to select, Ctrl-C/X/V/Z/Y, double-click a word.
+
+| Key | Does |
+|---|---|
+| `Ctrl-Enter` | Send |
+| `Ctrl-S` | Save |
+| `Ctrl-P` | Find a request (fuzzy: name, folder, method, URL) |
+| `Ctrl-Shift-P` | Every command, by name |
+| `Ctrl-E` / `Ctrl-O` | Switch environment / workspace |
+| `Ctrl-,` | Settings |
+| `Ctrl-B` | Show or hide the sidebar |
+| `Ctrl-Space` | Suggestions: variables, header names, words |
+
+### Vim keys
+
+Turn them on in settings (`Ctrl-,`, Vim keys) or with `:vim on`. Then: the usual vim modes, motions, text objects (`ciw`, `vi{`, `dit`, `yap`, ...),
 `.` repeat, macros, the jump list, `/` search and `:s`. Yanks go to the
 Windows clipboard. `=` formats JSON or HTML in place.
 
@@ -50,23 +75,23 @@ Windows clipboard. `=` formats JSON or HTML in place.
 | `␣yc` / `␣yr` | Copy as curl / copy the response |
 | `Ctrl-n` / `Ctrl-p` | Complete words, variables and header names |
 
-`␣` is the space bar in normal mode. The mouse works too: click to place the
-cursor, double-click for a word, drag to select.
+`␣` is the space bar in normal mode. `Ctrl-Shift-P` and the mouse work here too.
 
 ### Commands
 
 `:` opens the command line. Tab completes commands, names and paths.
 
 `:open` `:new` `:write` `:send` `:cancel` `:chain` `:env` `:let` `:unlet`
-`:body` `:curl` `:import` `:sample` `:saveas` `:edit` `:theme` `:mode` `:font`
-`:fontsize` `:wrap` `:settings` `:reload` `:trust` `:untrust` `:wsl` `:log`
-`:help` `:quit`
+`:body` `:method` `:curl` (`paste`, `new`) `:import` `:export` `:rename`
+`:duplicate` `:delete` `:sample` `:saveas` `:edit` `:theme` `:mode` `:font`
+`:fontsize` `:wrap` `:vim` `:settings` `:reload` `:trust` `:untrust` `:wsl`
+`:log` `:help` `:quit`
 
 ## Settings
 
 Everything is in `%APPDATA%\qurir\settings.toml`. The settings screen (`␣,`)
-covers the options people change often: theme and light/dark mode, font, line
-numbers, wrapping, the yank flash, cursor blink, suggestions, request timeout,
+covers the options people change often: theme and light/dark mode, font, vim
+keys, line numbers, wrapping, the yank flash, cursor blink, suggestions, request timeout,
 redirects, certificate checks and the WSL distro.
 
 The app remembers the window size, open request, environment and pane between

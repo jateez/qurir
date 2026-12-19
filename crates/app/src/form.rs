@@ -12,7 +12,11 @@
 
 use qurir_core::model::{Body, BodyData, FormField, HttpSpec, KeyValue};
 
-const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+pub const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+
+pub fn is_method(word: &str) -> bool {
+    METHODS.contains(&word.to_ascii_uppercase().as_str())
+}
 
 /// The four texts the request editors show.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

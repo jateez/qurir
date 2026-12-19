@@ -69,6 +69,10 @@ impl Qurir {
                         .collect()
                 })
                 .unwrap_or_default(),
+            PickerKind::Command => super::commands::PALETTE
+                .iter()
+                .map(|(label, keys, command)| PickerItem::new(*label, *keys, *command).hidden(command.trim()))
+                .collect(),
         };
         if items.is_empty() {
             return self.info(format!("No {} yet", kind.title().to_lowercase()));
@@ -81,7 +85,7 @@ impl Qurir {
         self.picker = Some(picker);
     }
 
-    pub(super) fn pick(&mut self, kind: PickerKind, item: PickerItem, cx: &mut Context<Self>) {
+    pub(super) fn pick(&mut self, kind: PickerKind, item: PickerItem, window: &mut Window, cx: &mut Context<Self>) {
         match kind {
             PickerKind::Request => {
                 self.open_request(Some(item.value));
@@ -125,7 +129,26 @@ impl Qurir {
                     self.pane = Pane::Response;
                 }
             }
+            // Entries ending in a space need a name or path: they open the
+            // command line with it typed. Delete asks first.
+            PickerKind::Command => match item.value.as_str() {
+                "delete" => match self.current.clone() {
+                    Some(id) => {
+                        let at = gpui::point(window.viewport_size().width / 2. - px(120.), px(90.));
+                        self.confirm_delete(id, at)
+                    }
+                    None => self.info("Nothing to delete: this request isn't saved"),
+                },
+                value if value.ends_with(' ') => self.open_command_line(value),
+                value => self.run_command(value, window, cx),
+            },
         }
+    }
+
+    pub(super) fn open_palette(&mut self) {
+        self.menu = None;
+        self.settings_row = None;
+        self.open_picker(PickerKind::Command);
     }
 
     /// Recent workspaces, the open one first, searchable by path too.

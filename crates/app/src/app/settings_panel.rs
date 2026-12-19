@@ -1,4 +1,4 @@
-//! The settings screen (`â£,`): only the options worth changing often.
+//! The settings screen (Space-comma, or Ctrl-comma with vim off): only the options worth changing often.
 
 use super::*;
 
@@ -37,6 +37,11 @@ impl Qurir {
             _ => None,
         };
         let Some(forward) = change else { return };
+        self.change_setting(row, forward, window, cx);
+    }
+
+    /// Change a row (a key or a click), then do what it asks.
+    pub(super) fn change_setting(&mut self, row: usize, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         match settings_view::ROWS[row].change(&mut self.settings, forward) {
             Follow::Apply => self.apply_settings(window, cx),
             Follow::PickTheme => self.open_picker(PickerKind::Theme),
@@ -56,7 +61,7 @@ impl Qurir {
         self.wake_cursor(cx);
     }
 
-    pub(super) fn render_settings(&self) -> Option<Div> {
+    pub(super) fn render_settings(&self, cx: &mut Context<Self>) -> Option<Div> {
         let selected = self.settings_row?;
         let t = &self.theme;
         let s = &self.settings;
@@ -78,14 +83,42 @@ impl Qurir {
                     .flex()
                     .px(px(14.))
                     .py(px(2.))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(t.panel)))
                     .when(on, |d| d.bg(rgb(t.selection)))
+                    // Click changes it; right-click goes the other way.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.settings_row = Some(i);
+                            this.change_setting(i, true, window, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.settings_row = Some(i);
+                            this.change_setting(i, false, window, cx);
+                            cx.notify();
+                        }),
+                    )
                     .child(div().flex_1().text_color(rgb(if on { t.fg } else { t.muted })).child(row.label()))
                     .child(div().text_color(rgb(value_color)).child(if on { format!("‹ {} ›", row.value(s)) } else { row.value(s) })),
             );
         }
+        let footer = if self.settings.vim {
+            "j/k move  ·  h/l change  ·  Esc close  ·  :settings file for everything else"
+        } else {
+            "Click to change (right-click: back)  ·  arrows work too  ·  Esc closes"
+        };
         Some(
-            div().absolute().top(px(56.)).left_0().right_0().flex().justify_center().child(
+            super::menus::backdrop(cx, |this, _| this.settings_row = None).flex().justify_center().pt(px(56.)).child(
                 div()
+                    .on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()))
+                    .h_auto()
                     .w(px(560.))
                     .bg(rgb(t.surface))
                     .border_1()
@@ -97,13 +130,7 @@ impl Qurir {
                     .flex_col()
                     .child(div().px(px(14.)).pb(px(6.)).text_color(rgb(t.fg)).child("Settings"))
                     .children(rows)
-                    .child(
-                        div()
-                            .px(px(14.))
-                            .pt(px(10.))
-                            .text_color(rgb(t.muted))
-                            .child("j/k move  ·  h/l change  ·  Esc close  ·  :settings file for everything else"),
-                    ),
+                    .child(div().px(px(14.)).pt(px(10.)).text_color(rgb(t.muted)).child(footer)),
             ),
         )
     }

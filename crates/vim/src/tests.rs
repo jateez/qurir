@@ -374,3 +374,128 @@ fn undo_history_is_bounded() {
     // Only the last 200 changes can be undone.
     assert_eq!(editor.text().len(), 800);
 }
+
+// ================================================================ vim off
+
+fn plain(text: &str) -> (Editor, MemoryClipboard) {
+    let mut editor = Editor::new(text);
+    editor.set_modal(false);
+    (editor, MemoryClipboard::default())
+}
+
+fn press(editor: &mut Editor, clip: &mut MemoryClipboard, key: Key, ctrl: bool, shift: bool) {
+    editor.handle(KeyPress { key, ctrl, shift }, clip);
+}
+
+#[test]
+fn vim_off_types_straight_away() {
+    let (mut e, mut clip) = plain("");
+    feed(&mut e, &mut clip, "hjkl dd:w");
+    assert_eq!(e.text(), "hjkl dd:w", "letters are text, not commands");
+    assert_eq!(e.mode(), Mode::Insert);
+    press(&mut e, &mut clip, Key::Esc, false, false);
+    feed(&mut e, &mut clip, "!");
+    assert_eq!(e.text(), "hjkl dd:w!", "Esc doesn't leave typing");
+}
+
+#[test]
+fn vim_off_shift_selects_and_typing_replaces() {
+    let (mut e, mut clip) = plain("hello world");
+    press(&mut e, &mut clip, Key::End, false, false);
+    for _ in 0..5 {
+        press(&mut e, &mut clip, Key::Left, false, true);
+    }
+    assert_eq!(e.selected_text().as_deref(), Some("world"));
+    feed(&mut e, &mut clip, "qurir");
+    assert_eq!(e.text(), "hello qurir");
+    assert_eq!(e.selection(), None);
+
+    // Ctrl+Shift+Left selects a word; Backspace deletes it.
+    press(&mut e, &mut clip, Key::Left, true, true);
+    press(&mut e, &mut clip, Key::Backspace, false, false);
+    assert_eq!(e.text(), "hello ");
+}
+
+#[test]
+fn vim_off_clipboard_keys() {
+    let (mut e, mut clip) = plain("one two");
+    feed(&mut e, &mut clip, "<C-a><C-c>");
+    assert_eq!(clip.0.as_deref(), Some("one two"));
+    press(&mut e, &mut clip, Key::End, false, false);
+    feed(&mut e, &mut clip, " <C-v>");
+    assert_eq!(e.text(), "one two one two");
+    feed(&mut e, &mut clip, "<C-a><C-x>");
+    assert_eq!(e.text(), "");
+    assert_eq!(clip.0.as_deref(), Some("one two one two"));
+
+    // Nothing selected: Ctrl-X cuts the line, like VS Code.
+    let (mut e, mut clip) = plain("a\nb\nc");
+    press(&mut e, &mut clip, Key::Down, false, false);
+    feed(&mut e, &mut clip, "<C-x>");
+    assert_eq!(e.text(), "a\nc");
+    assert_eq!(clip.0.as_deref(), Some("b\n"));
+}
+
+#[test]
+fn vim_off_undo_goes_a_word_at_a_time() {
+    let (mut e, mut clip) = plain("");
+    feed(&mut e, &mut clip, "hello big world");
+    feed(&mut e, &mut clip, "<C-z>");
+    assert_eq!(e.text(), "hello big ");
+    feed(&mut e, &mut clip, "<C-z>");
+    assert_eq!(e.text(), "hello ");
+    feed(&mut e, &mut clip, "<C-y>");
+    assert_eq!(e.text(), "hello big ");
+    press(&mut e, &mut clip, Key::Char('z'), true, true);
+    assert_eq!(e.text(), "hello big world", "Ctrl+Shift+Z redoes too");
+}
+
+#[test]
+fn vim_off_mouse_and_lines() {
+    let (mut e, mut clip) = plain("{\n  \"token\": \"abc\"\n}");
+    e.click(Pos::new(1, 4));
+    e.select_word();
+    assert_eq!(e.selected_text().as_deref(), Some("token"));
+    e.click(Pos::new(1, 0));
+    e.drag_to(Pos::new(2, 1));
+    assert_eq!(e.selected_text().as_deref(), Some("  \"token\": \"abc\"\n}"));
+    e.click(Pos::new(0, 1));
+    e.extend_to(Pos::new(1, 2));
+    assert_eq!(e.selected_text().as_deref(), Some("\n  "), "shift-click extends");
+    e.click(Pos::new(1, 3));
+    e.select_line();
+    assert_eq!(e.selected_text().as_deref(), Some("  \"token\": \"abc\"\n"));
+
+    // Enter keeps the indent; Home goes to the indent, then column 0.
+    let (mut e, mut clip2) = plain("  key");
+    press(&mut e, &mut clip2, Key::End, false, false);
+    press(&mut e, &mut clip2, Key::Enter, false, false);
+    assert_eq!(e.text(), "  key\n  ");
+    feed(&mut e, &mut clip2, "x");
+    press(&mut e, &mut clip2, Key::Home, false, false);
+    assert_eq!(e.cursor(), Pos::new(1, 2));
+    press(&mut e, &mut clip2, Key::Home, false, false);
+    assert_eq!(e.cursor(), Pos::new(1, 0));
+    let _ = &mut clip;
+}
+
+#[test]
+fn vim_off_leaves_app_keys_alone_and_read_only_stays() {
+    let (mut e, mut clip) = plain("x");
+    assert_eq!(e.handle(KeyPress::key(Key::Enter).with_ctrl(), &mut clip), Outcome::Unhandled, "Ctrl-Enter sends");
+    assert_eq!(e.handle(KeyPress::ctrl('s'), &mut clip), Outcome::Unhandled, "Ctrl-S saves");
+    assert_eq!(e.handle(KeyPress::key(Key::Esc), &mut clip), Outcome::Unhandled, "Esc with nothing selected");
+
+    let mut r = Editor::read_only("response");
+    r.set_modal(false);
+    feed(&mut r, &mut clip, "abc<BS><C-x>");
+    assert_eq!(r.text(), "response");
+    feed(&mut r, &mut clip, "<C-a><C-c>");
+    assert_eq!(clip.0.as_deref(), Some("response"), "but you can still copy");
+
+    // Switching back to vim: Normal mode again.
+    let (mut e, mut clip) = plain("ab");
+    e.set_modal(true);
+    feed(&mut e, &mut clip, "x");
+    assert_eq!(e.text(), "b");
+}

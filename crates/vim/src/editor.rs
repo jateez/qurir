@@ -5,6 +5,8 @@ use std::collections::{HashMap, VecDeque};
 use crate::buffer::{Buffer, Edit, Pos};
 use crate::complete::{self, Completion};
 
+mod plain;
+
 /// Caps that keep memory and work bounded no matter what is typed.
 const UNDO_LIMIT: usize = 200;
 const JUMP_LIMIT: usize = 100;
@@ -51,17 +53,26 @@ pub enum Key {
 pub struct KeyPress {
     pub key: Key,
     pub ctrl: bool,
+    /// Shift on a named key (Shift+arrow selects when vim is off). Letters
+    /// arrive already shifted, with this false.
+    pub shift: bool,
 }
 
 impl KeyPress {
     pub fn char(c: char) -> Self {
-        Self { key: Key::Char(c), ctrl: false }
+        Self { key: Key::Char(c), ctrl: false, shift: false }
     }
     pub fn ctrl(c: char) -> Self {
-        Self { key: Key::Char(c), ctrl: true }
+        Self { key: Key::Char(c), ctrl: true, shift: false }
     }
     pub fn key(key: Key) -> Self {
-        Self { key, ctrl: false }
+        Self { key, ctrl: false, shift: false }
+    }
+    pub fn with_ctrl(self) -> Self {
+        Self { ctrl: true, ..self }
+    }
+    pub fn with_shift(self) -> Self {
+        Self { shift: true, ..self }
     }
 }
 
@@ -210,6 +221,11 @@ pub struct Editor {
     completion_words: Vec<String>,
     auto_complete: bool,
 
+    // Vim off: a normal editor (see plain.rs).
+    modal: bool,
+    select_from: Option<Pos>,
+    group: plain::Group,
+
     // Viewport, set by the UI.
     scroll_top: usize,
     view_lines: usize,
@@ -259,6 +275,9 @@ impl Editor {
             completion: None,
             completion_words: Vec::new(),
             auto_complete: false,
+            modal: true,
+            select_from: None,
+            group: plain::Group::None,
             scroll_top: 0,
             view_lines: 40,
             scroll_off: 8,
@@ -319,7 +338,9 @@ impl Editor {
         self.scroll_top = 0;
         self.scroll_left = 0;
         self.completion = None;
-        self.mode = Mode::Normal;
+        self.mode = if self.modal { Mode::Normal } else { Mode::Insert };
+        self.select_from = None;
+        self.group = plain::Group::None;
         self.reset_pending();
         self.changed();
     }
@@ -401,6 +422,9 @@ impl Editor {
 
     /// Visual selection `[start, end)`; whole lines for `V`.
     pub fn selection(&self) -> Option<(Pos, Pos)> {
+        if !self.modal {
+            return self.select_from.filter(|&from| from != self.cursor).map(|from| order(from, self.cursor));
+        }
         match self.mode {
             Mode::Visual => {
                 let (a, b) = order(self.anchor, self.cursor);
@@ -460,6 +484,11 @@ impl Editor {
     // ================================================================ input
 
     pub fn handle(&mut self, press: KeyPress, clipboard: &mut dyn Clipboard) -> Outcome {
+        if !self.modal {
+            let outcome = self.plain_key(press, clipboard);
+            self.keep_cursor_visible();
+            return outcome;
+        }
         let top_level = self.replay_depth == 0;
         if top_level {
             self.replay_budget = REPLAY_BUDGET;
@@ -491,6 +520,10 @@ impl Editor {
 
     /// Insert text as if typed (IME input and paste from the UI).
     pub fn type_text(&mut self, text: &str) {
+        if !self.modal {
+            self.plain_insert(text);
+            return;
+        }
         if self.mode == Mode::Insert && !self.read_only {
             self.cursor = self.buffer.insert(self.cursor, text);
             self.changed();
@@ -506,7 +539,8 @@ impl Editor {
         let keys = std::mem::take(&mut self.change_keys);
         let repeatable = !matches!(
             keys.first(),
-            Some(KeyPress { key: Key::Char('u' | '.' | '@' | 'q'), ctrl: false }) | Some(KeyPress { key: Key::Char('r'), ctrl: true })
+            Some(KeyPress { key: Key::Char('u' | '.' | '@' | 'q'), ctrl: false, .. })
+                | Some(KeyPress { key: Key::Char('r'), ctrl: true, .. })
         );
         if self.version != self.change_start && repeatable {
             self.last_change = keys;
@@ -883,6 +917,10 @@ impl Editor {
 
     /// A mouse click: put the cursor at `pos`, ending a selection.
     pub fn click(&mut self, pos: Pos) {
+        if !self.modal {
+            self.select_from = None;
+            self.group = plain::Group::None;
+        }
         self.escape();
         self.cursor = pos;
         self.clamp();
@@ -892,6 +930,16 @@ impl Editor {
     /// Dragging after a click: select from the click to `pos`, like vim with
     /// `mouse=a`.
     pub fn drag_to(&mut self, pos: Pos) {
+        if !self.modal {
+            if self.select_from.is_none() {
+                self.select_from = Some(self.cursor);
+            }
+            self.group = plain::Group::None;
+            self.cursor = pos;
+            self.clamp();
+            self.keep_cursor_visible();
+            return;
+        }
         if !matches!(self.mode, Mode::Visual | Mode::VisualLine) {
             if self.mode == Mode::Insert {
                 return;

@@ -9,20 +9,25 @@ pub(super) const COMMANDS: &[(&str, &str)] = &[
     ("body", "body type: json, text, xml, html, form, multipart, none"),
     ("cancel", "stop the request or chain in flight"),
     ("chain", "run a chain"),
-    ("curl", "copy as curl;  :curl paste  fills the request from one"),
+    ("curl", "copy as curl;  :curl paste  fills this request;  :curl new  makes a new one"),
+    ("delete", "delete a request's file (this one if no name)"),
+    ("duplicate", "copy this request:  :duplicate [folder/name]"),
     ("edit", "reload the request from disk"),
     ("env", "switch environment"),
+    ("export", "export to Postman:  :export [folder]  (Downloads if none)"),
     ("font", "editor and UI font"),
     ("fontsize", "font size in points"),
     ("help", "list keys and commands"),
     ("import", "import a Postman collection or environment"),
     ("let", "set a variable for this session:  name=value"),
     ("log", "open the log file"),
+    ("method", "set the method:  :method POST"),
     ("mode", "dark, light or follow the system"),
     ("new", "new request:  folder/name"),
     ("open", "open a workspace folder, or pick a recent one"),
     ("quit", "close qurir"),
     ("reload", "re-read settings.toml"),
+    ("rename", "rename or move this request:  :rename folder/name"),
     ("sample", "save the response as a sample"),
     ("saveas", "save the response body to a file"),
     ("send", "send the request"),
@@ -31,11 +36,56 @@ pub(super) const COMMANDS: &[(&str, &str)] = &[
     ("trust", "let this workspace's scripts run"),
     ("unlet", "remove a session variable"),
     ("untrust", "stop this workspace's scripts"),
+    ("vim", "vim keys on or off"),
     ("wrap", "wrap long lines on or off"),
     ("write", "save the request, or save it as a new name"),
     ("wsl", "WSL distro and home:  :wsl distro <name>,  :wsl home <path>"),
 ];
 
+/// The command palette (Ctrl-Shift-P): plain-language names, the key that
+/// does the same, and the `:` command it runs. A trailing space means it
+/// needs a name or path, so the command line opens with it typed.
+pub(super) const PALETTE: &[(&str, &str, &str)] = &[
+    ("Send request", "Ctrl-Enter", "send"),
+    ("Save request", "Ctrl-S", "w"),
+    ("Save as…", "", "w "),
+    ("New request…", "", "new "),
+    ("New request from curl on the clipboard", "", "curl new"),
+    ("Fill this request from curl on the clipboard", "", "curl paste"),
+    ("Copy as curl", "", "curl"),
+    ("Rename request…", "", "rename "),
+    ("Duplicate request", "", "duplicate"),
+    ("Delete request…", "", "delete"),
+    ("Set method…", "", "method "),
+    ("Set body type…", "", "body "),
+    ("Switch environment", "Ctrl-E", "env"),
+    ("Switch workspace", "", "open"),
+    ("Open a workspace folder…", "", "open "),
+    ("Search all workspaces", "", "searchall"),
+    ("Run a chain", "", "chain"),
+    ("Import from Postman…", "", "import "),
+    ("Export to Postman", "", "export"),
+    ("Export to Postman, into a folder…", "", "export "),
+    ("Save response as sample", "", "sample"),
+    ("Save response to a file…", "", "saveas "),
+    ("Show samples", "", "samples"),
+    ("Show history", "", "history"),
+    ("Show variables", "", "variables"),
+    ("Pick a theme", "", "theme"),
+    ("Dark mode", "", "mode dark"),
+    ("Light mode", "", "mode light"),
+    ("Follow Windows light/dark", "", "mode system"),
+    ("Wrap long lines on/off", "", "wrap"),
+    ("Vim keys on/off", "", "vim"),
+    ("Settings", "Ctrl-,", "settings"),
+    ("Open settings.toml", "", "settings file"),
+    ("Reload settings", "", "reload"),
+    ("Let this workspace's scripts run", "", "trust"),
+    ("Stop this workspace's scripts", "", "untrust"),
+    ("Open the log", "", "log"),
+    ("Cancel the request in flight", "Esc", "cancel"),
+    ("Quit", "", "quit"),
+];
 impl Qurir {
     /// Tab on the command line: what can go where the cursor is.
     pub(super) fn complete_command(&self, target: Target, cx: &App) -> Candidates {
@@ -51,7 +101,11 @@ impl Qurir {
             "mode" => all(vec!["dark".into(), "light".into(), "system".into()]),
             "font" => all(cx.text_system().all_font_names()),
             "settings" => all(vec!["file".into()]),
-            "curl" => all(vec!["paste".into()]),
+            "curl" => all(vec!["paste".into(), "new".into()]),
+            "vim" => all(vec!["on".into(), "off".into()]),
+            "method" => all(crate::form::METHODS.iter().map(|m| m.to_string()).collect()),
+            "export" => all(paths::complete(arg, &self.path_style)),
+            "delete" | "rename" | "duplicate" if !arg.contains(' ') => all(self.workspace.requests.iter().map(|r| r.id.clone()).collect()),
             "wrap" => all(vec!["on".into(), "off".into()]),
             "body" => all(BODY_TYPES.iter().map(|(name, _)| name.to_string()).collect()),
             "unlet" => all(self.vars.keys().cloned().collect()),
@@ -163,14 +217,45 @@ impl Qurir {
                     Some(format!("{{{{{k}}}}} removed"))
                 })
                 .ok_or_else(|| anyhow!("usage: :unlet name")),
-            "curl" => {
-                if arg == Some("paste") {
-                    self.paste_curl(cx);
-                } else {
-                    self.copy_curl(cx);
+            "curl" => match arg {
+                Some("paste") => self.paste_curl(false, None, cx).map(Some),
+                Some(new) if new == "new" || new.starts_with("new ") => {
+                    let name = new.strip_prefix("new").map(str::trim).filter(|n| !n.is_empty());
+                    self.paste_curl(true, name, cx).map(Some)
                 }
-                Ok(None)
+                _ => {
+                    self.copy_curl(cx);
+                    Ok(None)
+                }
+            },
+            "vim" => {
+                self.settings.vim = match arg {
+                    Some("on") => true,
+                    Some("off") => false,
+                    _ => !self.settings.vim,
+                };
+                self.configure_editors();
+                self.save_settings();
+                Ok(Some(if self.settings.vim { "Vim keys on" } else { "Vim keys off: a normal editor, Ctrl-Shift-P for commands" }.into()))
             }
+            "method" => match arg.filter(|m| crate::form::is_method(m)) {
+                Some(m) => {
+                    self.method = m.to_ascii_uppercase();
+                    // A method typed into the URL bar would win; take it out.
+                    let url = self.url.text();
+                    if let Some((first, rest)) = url.trim().split_once(' ') {
+                        if crate::form::is_method(first) {
+                            self.url.editor.set_text(rest.trim());
+                        }
+                    }
+                    Ok(None)
+                }
+                None => Err(anyhow!("usage: :method GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS")),
+            },
+            "rename" => self.rename_request(arg).map(Some),
+            "duplicate" => self.duplicate_request(arg).map(Some),
+            "delete" => self.delete_request(arg).map(Some),
+            "export" => self.export_postman(arg).map(Some),
             "import" => arg.ok_or_else(|| anyhow!("usage: :import <postman.json>")).and_then(|a| self.import(a)).map(Some),
             "saveas" => arg.ok_or_else(|| anyhow!("usage: :saveas <file>")).and_then(|a| self.save_response(a)).map(Some),
             "sample" => self.save_sample(arg).map(Some),
@@ -298,7 +383,16 @@ impl Qurir {
                 }
             },
             "wsl" => self.set_wsl(arg).map(Some),
-            "help" | "h" => Ok(Some(HELP.into())),
+            "searchall" | "samples" | "history" | "variables" => {
+                self.open_picker(match name {
+                    "searchall" => PickerKind::AnyRequest,
+                    "samples" => PickerKind::Sample,
+                    "history" => PickerKind::History,
+                    _ => PickerKind::Variable,
+                });
+                Ok(None)
+            }
+            "help" | "h" => Ok(Some(if self.settings.vim { VIM_HELP } else { HELP }.into())),
             _ => Err(anyhow!("unknown command :{name}. Try :help")),
         };
         match result {
@@ -308,6 +402,95 @@ impl Qurir {
         }
     }
 
+    /// `:rename new` (this request) or `:rename old new`.
+    pub(super) fn rename_request(&mut self, arg: Option<&str>) -> Result<String> {
+        let arg = arg.ok_or_else(|| anyhow!("usage: :rename folder/name"))?;
+        let (old, new) = match arg.split_once(' ') {
+            Some((old, new)) => (old.to_string(), new.trim()),
+            None => (self.current.clone().ok_or_else(|| anyhow!("save the request first"))?, arg),
+        };
+        let new = request_id(new)?;
+        if old == new {
+            return Ok(String::new());
+        }
+        // Keep unsaved edits: they move with the request.
+        let open = self.current.as_deref() == Some(old.as_str());
+        let draft = if open && self.is_dirty() { Some(self.current_text()) } else { self.drafts.remove(&old) };
+        Arc::make_mut(&mut self.workspace).rename_request(&old, &new)?;
+        if let Some(draft) = draft {
+            self.drafts.insert(new.clone(), draft);
+        }
+        if open {
+            self.current = None;
+            self.open_request(Some(new.clone()));
+        }
+        Ok(format!("Renamed to {new}"))
+    }
+
+    /// `:duplicate [new]`: the request as it is now, unsaved edits included.
+    pub(super) fn duplicate_request(&mut self, name: Option<&str>) -> Result<String> {
+        let id = self.current.clone().ok_or_else(|| anyhow!("save the request first"))?;
+        let new = match name {
+            Some(name) => request_id(name)?,
+            None => (1..)
+                .map(|n| if n == 1 { format!("{id}-copy") } else { format!("{id}-copy-{n}") })
+                .find(|c| self.workspace.request(c).is_none())
+                .unwrap_or_default(),
+        };
+        if self.workspace.request(&new).is_some() {
+            bail!("{new} already exists");
+        }
+        let text = self.current_text();
+        let mut file = self.workspace.request(&id).map(|e| e.file.clone()).unwrap_or_default();
+        file.info.name = new.rsplit('/').next().unwrap_or(&new).to_string();
+        file.info.seq = None;
+        let mut http = file.http.take().unwrap_or_default();
+        text.apply_to(&mut http);
+        file.http = Some(http);
+        Arc::make_mut(&mut self.workspace).save_request(&new, file)?;
+        self.open_request(Some(new.clone()));
+        Ok(format!("Duplicated as {new}"))
+    }
+
+    /// `:delete [id]`. The menus ask first; typing it is the asking.
+    pub(super) fn delete_request(&mut self, id: Option<&str>) -> Result<String> {
+        let id = match id {
+            Some(id) => id.to_string(),
+            None => self.current.clone().ok_or_else(|| anyhow!("nothing to delete: this request isn't saved"))?,
+        };
+        let index = self.workspace.requests.iter().position(|r| r.id == id).ok_or_else(|| anyhow!("no request {id}"))?;
+        Arc::make_mut(&mut self.workspace).delete_request(&id)?;
+        self.drafts.remove(&id);
+        if self.current.as_deref() == Some(id.as_str()) {
+            // Open the neighbour, like closing a tab.
+            self.current = None;
+            let next = self.workspace.requests.get(index.min(self.workspace.requests.len().saturating_sub(1))).map(|r| r.id.clone());
+            self.open_request(next);
+        }
+        Ok(format!("Deleted {id}"))
+    }
+
+    /// `:export [folder]`: a Postman collection and environments.
+    pub(super) fn export_postman(&mut self, dir: Option<&str>) -> Result<String> {
+        if self.workspace.root.as_os_str().is_empty() {
+            bail!("open a workspace folder first");
+        }
+        let dir = match dir {
+            Some(dir) => paths::resolve(dir, &self.path_style),
+            None => dirs::download_dir().or_else(dirs::home_dir).ok_or_else(|| anyhow!("usage: :export <folder>"))?,
+        };
+        let report = postman::export_workspace(&self.workspace, &dir)?;
+        let skipped = match report.rhai_scripts_skipped {
+            0 => String::new(),
+            n => format!(" ({n} Rhai script{} left out: Postman runs JavaScript)", if n == 1 { "" } else { "s" }),
+        };
+        Ok(format!(
+            "Exported {} requests and {} environments to {}{skipped}. In Postman: Import, then pick the files",
+            report.requests,
+            report.files.len() - 1,
+            dir.display()
+        ))
+    }
     /// The body type as `:body` names it; a body with no type set shows
     /// what it will be guessed as.
     pub(super) fn body_type_name(&self) -> String {
@@ -417,4 +600,5 @@ impl Qurir {
     }
 }
 
-pub(super) const HELP: &str = "Ctrl-Enter send · Ctrl-s save · Ctrl-h/j/k/l move · Tab next tab · ␣ff find · ␣fe env · ␣yc curl · :open :new :env :let :import :saveas :sample :trust :theme :mode :font :settings :reload";
+pub(super) const HELP: &str = "Ctrl-Enter send · Ctrl-S save · Ctrl-P find · Ctrl-Shift-P commands · Ctrl-E env · Ctrl-, settings · right-click for more · :vim on for vim keys";
+pub(super) const VIM_HELP: &str = "Ctrl-Enter send · Ctrl-s save · Ctrl-h/j/k/l move · Tab next tab · ␣ff find · ␣fe env · ␣yc curl · Ctrl-Shift-P commands · :open :new :env :import :export :saveas :sample :theme :settings";

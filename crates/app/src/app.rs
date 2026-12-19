@@ -10,7 +10,7 @@
 //! fields, so they stop when replaced or when the window closes.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -34,7 +34,7 @@ use qurir_core::{curl, env, postman, Workspace};
 use qurir_vim::{Clipboard, Effect, Key, KeyPress, Mode, Outcome, Pos};
 
 use crate::cmdline::{Action, Candidates, CommandLine, Target};
-use crate::form::RequestText;
+use crate::form::{parse_url_line, RequestText};
 use crate::keys::to_key_press;
 use crate::pane::{Look, TextPane};
 use crate::paths::{self, PathStyle};
@@ -87,6 +87,14 @@ enum RequestTab {
 enum ResponseTab {
     Body,
     Headers,
+}
+
+/// One line of the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SidebarRow {
+    Folder(String),
+    /// An index into the workspace's requests.
+    Request(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,6 +156,15 @@ pub struct Qurir {
     /// Open request id; `None` is an unsaved scratch request.
     current: Option<String>,
     saved_text: RequestText,
+    /// `saved_text.url` split, as the method button and URL bar show it.
+    saved_method: String,
+    saved_url: String,
+    /// The method button. The URL bar holds only the URL (typing
+    /// `POST https://...` there still works).
+    method: String,
+    /// A response pasted with a curl command, kept as a sample once the
+    /// request is saved.
+    pending_sample: Option<Sample>,
     /// The current request's body type, as :body set it or as saved.
     body_kind: Option<String>,
     /// Editor versions and whether they differed from `saved_text`.
@@ -167,6 +184,10 @@ pub struct Qurir {
     sidebar_open: bool,
     sidebar_index: usize,
     sidebar_top: usize,
+    /// Folders folded shut in the sidebar.
+    collapsed: HashSet<String>,
+    /// An open dropdown or right-click menu.
+    menu: Option<menus::PopupMenu>,
 
     environment: Option<String>,
     vars: Vars,
@@ -226,10 +247,14 @@ impl Qurir {
             history: None,
             current: None,
             saved_text: RequestText::default(),
+            saved_method: "GET".into(),
+            saved_url: String::new(),
+            method: "GET".into(),
+            pending_sample: None,
             body_kind: None,
             dirty_cache: Cell::new(None),
             drafts: HashMap::new(),
-            url: TextPane::single_line("GET "),
+            url: TextPane::single_line(""),
             body: TextPane::new("", Language::Json),
             headers: TextPane::new("", Language::Plain),
             params: TextPane::new("", Language::Plain),
@@ -241,6 +266,8 @@ impl Qurir {
             sidebar_open: true,
             sidebar_index: 0,
             sidebar_top: 0,
+            collapsed: HashSet::new(),
+            menu: None,
             environment: None,
             vars: Vars::new(),
             clients: HashMap::new(),
@@ -311,6 +338,10 @@ impl Qurir {
 
     fn configure_editors(&mut self) {
         let auto = self.settings.auto_complete;
+        let vim = self.settings.vim;
+        for pane in [&mut self.url, &mut self.body, &mut self.headers, &mut self.params, &mut self.response, &mut self.response_headers] {
+            pane.editor.set_modal(vim);
+        }
         for pane in [&mut self.url, &mut self.body, &mut self.headers, &mut self.params] {
             pane.editor.set_auto_complete(auto);
         }
@@ -383,13 +414,9 @@ impl Qurir {
         };
         let shown = id.as_ref().and_then(|id| self.drafts.get(id)).cloned().unwrap_or_else(|| saved.clone());
 
-        self.url.editor.set_text(&shown.url);
-        self.body.editor.set_text(&shown.body);
-        self.body_kind = shown.body_kind.clone();
-        self.body.language = body_language(self.body_kind.as_deref());
-        self.headers.editor.set_text(&shown.headers);
-        self.params.editor.set_text(&shown.params);
+        self.show_request_text(&shown);
         self.set_saved(saved);
+        self.pending_sample = None;
         if let Some(id) = &id {
             if let Some(i) = self.workspace.requests.iter().position(|r| &r.id == id) {
                 self.sidebar_index = i;
@@ -398,9 +425,43 @@ impl Qurir {
         self.current = id;
     }
 
+    /// Put a request's text in the editors and the method button.
+    fn show_request_text(&mut self, text: &RequestText) {
+        let (method, url) = parse_url_line(&text.url);
+        self.method = method;
+        self.url.editor.set_text(&url);
+        self.body.editor.set_text(&text.body);
+        self.body_kind = text.body_kind.clone();
+        self.body.language = body_language(self.body_kind.as_deref());
+        self.headers.editor.set_text(&text.headers);
+        self.params.editor.set_text(&text.params);
+    }
+
+    /// After a save: only the URL bar changes, and only if a method typed in
+    /// it moved to the button. The other editors keep their cursor and undo.
+    fn show_request_text_keeping_cursors(&mut self, text: &RequestText) {
+        let (method, url) = parse_url_line(&text.url);
+        self.method = method;
+        if !self.url.editor.text_equals(&url) {
+            self.url.editor.set_text(&url);
+        }
+    }
+
+    /// `POST https://x`: the method button, unless the URL bar starts with
+    /// a method of its own.
+    fn url_line(&self) -> String {
+        let url = self.url.text();
+        let typed_method = url.split_whitespace().next().is_some_and(crate::form::is_method) && url.trim().contains(' ');
+        if typed_method {
+            url
+        } else {
+            format!("{} {}", self.method, url.trim())
+        }
+    }
+
     fn current_text(&self) -> RequestText {
         RequestText {
-            url: self.url.text(),
+            url: self.url_line(),
             headers: self.headers.text(),
             params: self.params.text(),
             body: self.body.text(),
@@ -411,7 +472,7 @@ impl Qurir {
     /// Unsaved edits? Asked on every frame, so it compares in place (no
     /// copies) and only after an edit; otherwise the last answer is reused.
     fn is_dirty(&self) -> bool {
-        if self.body_kind != self.saved_text.body_kind {
+        if self.body_kind != self.saved_text.body_kind || self.method != self.saved_method {
             return true;
         }
         let editors = [&self.url, &self.headers, &self.params, &self.body];
@@ -421,7 +482,7 @@ impl Qurir {
                 return dirty;
             }
         }
-        let saved = [&self.saved_text.url, &self.saved_text.headers, &self.saved_text.params, &self.saved_text.body];
+        let saved = [&self.saved_url, &self.saved_text.headers, &self.saved_text.params, &self.saved_text.body];
         let dirty = editors.iter().zip(saved).any(|(p, s)| !p.editor.text_equals(s));
         self.dirty_cache.set(Some((versions, dirty)));
         dirty
@@ -438,6 +499,9 @@ impl Qurir {
             body: clean(saved.body),
             body_kind: saved.body_kind,
         };
+        let (method, url) = parse_url_line(&self.saved_text.url);
+        self.saved_method = method;
+        self.saved_url = url;
         self.dirty_cache.set(None);
     }
 
@@ -464,14 +528,23 @@ impl Qurir {
             ..Default::default()
         });
         file.http = Some(http);
+        let pasted = self.pending_sample.take();
+        file.samples.extend(pasted.iter().cloned());
         Arc::make_mut(&mut self.workspace).save_request(&id, file)?;
         self.drafts.remove(&id);
-        self.set_saved(self.current_text());
+        // What was saved, as the editors now show it (`POST x` typed in the
+        // URL bar moves to the method button).
+        let saved = self.current_text();
+        self.show_request_text_keeping_cursors(&saved);
+        self.set_saved(saved);
         self.current = Some(id.clone());
         if let Some(i) = self.workspace.requests.iter().position(|r| r.id == id) {
             self.sidebar_index = i;
         }
-        Ok(format!("Saved {id}"))
+        Ok(match pasted {
+            Some(sample) => format!("Saved {id}, with the pasted response as sample \"{}\"", sample.name),
+            None => format!("Saved {id}"),
+        })
     }
 
     fn new_request(&mut self, name: &str) -> Result<String> {
@@ -773,10 +846,12 @@ fn pick_font(cx: &App, wanted: &str) -> SharedString {
 mod chains;
 mod commands;
 mod input;
+mod menus;
 mod pickers;
 mod render;
 mod sending;
 mod settings_panel;
+mod toolbar;
 
 #[cfg(test)]
 mod window_tests;

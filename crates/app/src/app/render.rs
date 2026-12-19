@@ -20,56 +20,109 @@ impl Qurir {
         }
     }
 
-    pub(super) fn render_sidebar(&mut self, rows_fit: usize, cx: &mut Context<Self>) -> Div {
-        let t = &self.theme;
-        let focused = self.pane == Pane::Sidebar;
-        // Keep the selection on screen.
-        if self.sidebar_index < self.sidebar_top {
-            self.sidebar_top = self.sidebar_index;
-        } else if self.sidebar_index >= self.sidebar_top + rows_fit {
-            self.sidebar_top = self.sidebar_index + 1 - rows_fit;
-        }
-
-        let mut rows: Vec<Div> = Vec::new();
+    /// The sidebar's rows: a header per folder (folded ones hide their
+    /// requests), and the requests.
+    pub(super) fn sidebar_rows(&self) -> Vec<SidebarRow> {
+        let mut rows = Vec::new();
         let mut folder = None;
-        for (i, r) in self.workspace.requests.iter().enumerate().skip(self.sidebar_top).take(rows_fit) {
+        for (i, r) in self.workspace.requests.iter().enumerate() {
             if folder != Some(r.folder()) {
                 folder = Some(r.folder());
                 if !r.folder().is_empty() {
-                    rows.push(div().px(px(10.)).pt(px(6.)).text_color(rgb(t.muted)).child(r.folder().to_string()));
+                    rows.push(SidebarRow::Folder(r.folder().to_string()));
                 }
             }
-            let selected = i == self.sidebar_index;
-            let open = self.current.as_deref() == Some(r.id.as_str());
-            let http = r.file.http.as_ref();
-            let method = http.map_or("GET", |h| h.method.as_str());
-            let dirty = (open && self.is_dirty()) || self.drafts.contains_key(&r.id);
-            let id = r.id.clone();
-            rows.push(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .px(px(10.))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(rgb(t.surface)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                            this.sidebar_index = i;
-                            this.open_request(Some(id.clone()));
-                            this.move_pane(Pane::Url);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    )
-                    .when(selected && focused, |d| d.bg(rgb(t.selection)))
-                    .when(selected && !focused, |d| d.bg(rgb(t.surface)))
-                    .child(div().w(px(46.)).flex_shrink_0().text_color(rgb(t.method_color(method))).child(short_method(method)))
-                    .child(div().flex_1().truncate().text_color(rgb(if open { t.fg } else { t.muted })).child(r.name().to_string()))
-                    .when(dirty, |d| d.child(div().text_color(rgb(t.warning)).child("●"))),
-            );
+            if !self.collapsed.contains(r.folder()) {
+                rows.push(SidebarRow::Request(i));
+            }
         }
-        let title = self.workspace.name();
+        rows
+    }
+
+    pub(super) fn render_sidebar(&mut self, rows_fit: usize, cx: &mut Context<Self>) -> Div {
+        let rows = self.sidebar_rows();
+        // Keep the selection on screen.
+        if let Some(at) = rows.iter().position(|r| *r == SidebarRow::Request(self.sidebar_index)) {
+            if at < self.sidebar_top {
+                self.sidebar_top = at;
+            } else if at >= self.sidebar_top + rows_fit {
+                self.sidebar_top = at + 1 - rows_fit;
+            }
+        }
+        self.sidebar_top = self.sidebar_top.min(rows.len().saturating_sub(1));
+
+        let t = &self.theme;
+        let focused = self.pane == Pane::Sidebar;
+        let mut drawn: Vec<Div> = Vec::new();
+        for row in rows.iter().skip(self.sidebar_top).take(rows_fit) {
+            drawn.push(match row {
+                SidebarRow::Folder(name) => {
+                    let key = name.clone();
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .px(px(10.))
+                        .pt(px(4.))
+                        .text_color(rgb(t.muted))
+                        .cursor_pointer()
+                        .hover(|d| d.text_color(rgb(t.fg)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                if !this.collapsed.remove(&key) {
+                                    this.collapsed.insert(key.clone());
+                                }
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                        .child(if self.collapsed.contains(name) { "▸" } else { "▾" })
+                        .child(div().truncate().child(name.clone()))
+                }
+                &SidebarRow::Request(i) => {
+                    let r = &self.workspace.requests[i];
+                    let selected = i == self.sidebar_index;
+                    let open = self.current.as_deref() == Some(r.id.as_str());
+                    let method = r.file.http.as_ref().map_or("GET", |h| h.method.as_str());
+                    let dirty = (open && self.is_dirty()) || self.drafts.contains_key(&r.id);
+                    let (id, menu_id) = (r.id.clone(), r.id.clone());
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .when(!r.folder().is_empty(), |d| d.pl(px(22.)))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(t.surface)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                this.sidebar_index = i;
+                                this.open_request(Some(id.clone()));
+                                this.move_pane(Pane::Url);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                this.sidebar_index = i;
+                                this.open_request_menu(menu_id.clone(), event.position);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                        .when(selected && focused, |d| d.bg(rgb(t.selection)))
+                        .when(selected && !focused, |d| d.bg(rgb(t.surface)))
+                        .child(div().w(px(46.)).flex_shrink_0().text_color(rgb(t.method_color(method))).child(short_method(method)))
+                        .child(div().flex_1().truncate().text_color(rgb(if open { t.fg } else { t.muted })).child(r.name().to_string()))
+                        .when(dirty, |d| d.child(div().text_color(rgb(t.warning)).child("●")))
+                }
+            });
+        }
+
+        let empty = self.workspace.requests.is_empty();
+        let search_hint = if self.settings.vim { "Search  ␣ff" } else { "Search  Ctrl-P" };
         div()
             .w(px(SIDEBAR_WIDTH))
             .flex_shrink_0()
@@ -88,19 +141,62 @@ impl Qurir {
             )
             .child(
                 div()
-                    .px(px(10.))
-                    .py(px(6.))
                     .flex()
-                    .flex_col()
-                    .child(div().truncate().text_color(rgb(t.fg)).child(if title.is_empty() { "No workspace".to_string() } else { title }))
-                    .when(self.workspace.requests.is_empty(), |d| {
-                        d.child(div().text_color(rgb(t.muted)).child(":open <folder>"))
-                            .child(div().text_color(rgb(t.muted)).child(":import <postman.json>"))
-                    }),
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    // Looks like a search box; opens the fuzzy finder.
+                    .child(
+                        div()
+                            .flex_1()
+                            .px(px(8.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(rgb(t.border))
+                            .bg(rgb(t.bg))
+                            .text_color(rgb(t.muted))
+                            .cursor_text()
+                            .hover(|d| d.border_color(rgb(t.muted)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                    this.open_picker(PickerKind::Request);
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }),
+                            )
+                            .child(search_hint),
+                    )
+                    .child(self.button("+", toolbar::Style::Plain, cx, |this, event, _, _| {
+                        let at = gpui::point(event.position.x, event.position.y + px(14.));
+                        this.open_new_menu(at);
+                    })),
             )
-            .child(div().flex().flex_col().overflow_hidden().children(rows))
+            .when(empty, |d| {
+                d.child(
+                    div()
+                        .px(px(12.))
+                        .pt(px(8.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .text_color(rgb(t.muted))
+                        .child("No requests yet.")
+                        .child(self.button("Open a folder…", toolbar::Style::Plain, cx, |this, _, _, _| this.open_command_line("open ")))
+                        .child(
+                            self.button("Import from Postman…", toolbar::Style::Plain, cx, |this, _, _, _| {
+                                this.open_command_line("import ")
+                            }),
+                        )
+                        .child(self.button("New request from curl", toolbar::Style::Plain, cx, |this, _, window, cx| {
+                            this.run_command("curl new", window, cx)
+                        })),
+                )
+            })
+            .child(div().flex().flex_col().overflow_hidden().children(drawn))
     }
-
     pub(super) fn render_text_area(&self, pane: Pane, text: &TextPane, cx: &mut Context<Self>) -> Div {
         let focused = self.pane == pane && self.picker.is_none() && self.command.is_none();
         let line_height = self.line_height();
@@ -111,11 +207,31 @@ impl Qurir {
             .px(px(8.))
             .py(px(4.))
             .overflow_hidden()
+            .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                     this.move_pane(pane);
-                    this.click_text(pane, event.position, event.click_count, cx);
+                    this.click_text(pane, event.position, event.click_count, event.modifiers.shift, cx);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.move_pane(pane);
+                    // Right-click outside the selection moves the cursor there first.
+                    let (rt, st) = (this.request_tab, this.response_tab);
+                    if let Some(p) = this.text_pane_mut(pane, rt, st) {
+                        if let Some(pos) = p.position_at(event.position) {
+                            let inside = p.editor.selection().is_some_and(|(a, b)| a <= pos && pos < b);
+                            if !inside {
+                                p.editor.click(pos);
+                            }
+                        }
+                    }
+                    this.open_editor_menu(pane, event.position);
+                    cx.stop_propagation();
                     cx.notify();
                 }),
             )
@@ -220,6 +336,15 @@ impl Qurir {
 
     /// What to press, shown in the empty response pane until the first send.
     fn render_hints(&self) -> Div {
+        const PLAIN: &[(&str, &str)] = &[
+            ("Ctrl-Enter", "send"),
+            ("Ctrl-P", "find a request"),
+            ("Ctrl-Shift-P", "all commands"),
+            ("Ctrl-E", "switch environment"),
+            ("Ctrl-V", "in the URL bar: paste a curl command"),
+            ("Right-click", "more actions"),
+            ("Ctrl-,", "settings (turn on vim keys there)"),
+        ];
         const HINTS: &[(&str, &str)] = &[
             ("Ctrl-Enter", "send"),
             ("␣ff", "find a request"),
@@ -232,8 +357,9 @@ impl Qurir {
             (":help", "everything else"),
         ];
         let t = &self.theme;
+        let hints = if self.settings.vim { HINTS } else { PLAIN };
         div().absolute().inset_0().flex().items_center().justify_center().child(div().flex().flex_col().gap(px(4.)).children(
-            HINTS.iter().map(|(keys, what)| {
+            hints.iter().map(|(keys, what)| {
                 div()
                     .flex()
                     .gap(px(14.))
@@ -340,7 +466,8 @@ impl Qurir {
         let recording = editor.and_then(|e| e.recording()).map(|r| format!("recording @{r}"));
         let env_name = self.environment.clone().unwrap_or_else(|| "no env".into());
 
-        bar.child(div().px(px(6.)).bg(rgb(mode_color)).text_color(rgb(t.bg)).child(mode_name))
+        let vim = self.settings.vim;
+        bar.when(vim, |d| d.child(div().px(px(6.)).bg(rgb(mode_color)).text_color(rgb(t.bg)).child(mode_name)))
             .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(middle))
             .children(recording.map(|r| div().text_color(rgb(t.error)).child(r)))
             .when(!pending.is_empty(), |d| d.child(div().text_color(rgb(t.muted)).child(pending)))
@@ -348,10 +475,12 @@ impl Qurir {
             .child(div().text_color(rgb(t.syntax.variable)).child(env_name))
     }
 
-    pub(super) fn render_picker(&self) -> Option<Div> {
+    pub(super) fn render_picker(&self, cx: &mut Context<Self>) -> Option<Div> {
         let picker = self.picker.as_ref()?;
         let t = &self.theme;
-        let rows = picker.visible().map(|(item, selected, hits)| {
+        let first = picker.first_visible();
+        let rows = picker.visible().enumerate().map(|(n, (item, selected, hits))| {
+            let row = first + n;
             // Matched letters in the accent colour, like Postman and Telescope.
             let highlights: Vec<_> = item
                 .label
@@ -368,13 +497,45 @@ impl Qurir {
                 .gap(px(12.))
                 .px(px(10.))
                 .py(px(2.))
+                .cursor_pointer()
                 .when(selected, |d| d.bg(rgb(t.selection)))
+                .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
+                    if let Some(picker) = &mut this.picker {
+                        if picker.selected != row {
+                            picker.select_row(row);
+                            this.preview_theme();
+                            cx.notify();
+                        }
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        let Some(mut picker) = this.picker.take() else { return };
+                        picker.select_row(row);
+                        if let Some(item) = picker.chosen().cloned() {
+                            this.pick(picker.kind, item, window, cx);
+                        }
+                        cx.notify();
+                    }),
+                )
                 .child(div().flex_shrink_0().max_w(px(330.)).truncate().text_color(rgb(if selected { t.fg } else { t.muted })).child(label))
                 .child(div().flex_1().min_w(px(0.)).truncate().text_color(rgb(t.muted)).child(item.detail.clone()))
         });
+        let rows: Vec<Div> = rows.collect();
+        let close = |this: &mut Self, window: &mut Window| {
+            let previewing = this.picker.as_ref().is_some_and(|p| p.kind == PickerKind::Theme);
+            this.picker = None;
+            if previewing {
+                this.apply_theme(window.appearance());
+            }
+        };
         Some(
-            div().absolute().top(px(70.)).left_0().right_0().flex().justify_center().child(
+            super::menus::backdrop(cx, close).flex().justify_center().pt(px(70.)).child(
                 div()
+                    .on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()))
+                    .h_auto()
                     .w(px(620.))
                     .bg(rgb(t.surface))
                     .border_1()
@@ -408,8 +569,9 @@ impl Render for Qurir {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let line_height = self.line_height();
         let height = f32::from(window.viewport_size().height);
-        // URL bar, tab bar and status bar, plus padding.
-        let pane_lines = ((height - (line_height + 18.) - 30. - 26. - 12.) / line_height).floor().max(1.) as usize;
+        // Top bar, request bar, tab bar and status bar, plus padding.
+        let pane_lines =
+            ((height - toolbar::TOP_BAR_HEIGHT - (line_height + 22.) - 30. - 26. - 12.) / line_height).floor().max(1.) as usize;
         let width = f32::from(window.viewport_size().width);
         let right = width - if self.sidebar_open { SIDEBAR_WIDTH } else { 0. };
         let half = right / 2. - 18.;
@@ -417,8 +579,9 @@ impl Render for Qurir {
         for p in [&mut self.body, &mut self.headers, &mut self.params, &mut self.response, &mut self.response_headers] {
             p.fit(half, pane_lines, font_size);
         }
-        self.url.fit(right - 240., 1, font_size);
-        let sidebar_rows = ((height - 26. - 34.) / (self.settings.ui_font_size * 1.5)).floor().max(1.) as usize;
+        // Method, title, Send and Save take the rest of the bar.
+        self.url.fit(right - 470., 1, font_size);
+        let sidebar_rows = ((height - toolbar::TOP_BAR_HEIGHT - 26. - 44.) / (self.settings.ui_font_size * 1.5)).floor().max(1.) as usize;
 
         let t = self.theme.clone();
         let sidebar = self.sidebar_open.then(|| self.render_sidebar(sidebar_rows, cx));
@@ -443,7 +606,7 @@ impl Render for Qurir {
                 div().text_color(rgb(t.muted)).child(format!("Sending… {:.1}s  ·  Esc to cancel", started.elapsed().as_secs_f32()))
             }
             (None, Some((code, line))) => div().text_color(rgb(t.status_color(*code))).child(line.clone()),
-            (None, None) => div().text_color(rgb(t.muted)).child("Ctrl-Enter to send"),
+            (None, None) => div().text_color(rgb(t.muted)).child(""),
         };
 
         let request_tab = match self.request_tab {
@@ -455,9 +618,6 @@ impl Render for Qurir {
             ResponseTab::Body => 0,
             ResponseTab::Headers => 1,
         };
-        let url_focused = self.pane == Pane::Url;
-        let dirty = self.is_dirty();
-        let title = self.current.clone().unwrap_or_else(|| "scratch".into());
 
         div()
             .size_full()
@@ -470,66 +630,50 @@ impl Render for Qurir {
             .text_size(px(self.settings.ui_font_size))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
+            .child(self.render_top_bar(cx))
             .child(
                 div().flex_1().min_h(px(0.)).flex().children(sidebar).child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.))
-                                .px(px(10.))
-                                .py(px(6.))
-                                .border_b_1()
-                                .border_color(rgb(if url_focused { t.accent } else { t.border }))
-                                .child(div().flex_1().min_w(px(0.)).h(px(line_height)).child(self.render_text_area(
-                                    Pane::Url,
-                                    &self.url,
-                                    cx,
-                                )))
-                                .child(div().text_color(rgb(t.muted)).child(format!("{title}{}", if dirty { " ●" } else { "" }))),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_h(px(0.))
-                                .flex()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .flex()
-                                        .flex_col()
-                                        .border_r_1()
-                                        .border_color(rgb(t.border))
-                                        .child(self.render_tabs(
-                                            Pane::Request,
-                                            &["Body", "Headers", "Params"],
-                                            request_tab,
-                                            Some(self.render_body_type(cx)),
-                                            cx,
-                                        ))
-                                        .child(request_area),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .flex()
-                                        .flex_col()
-                                        .child(self.render_tabs(Pane::Response, &["Response", "Headers"], response_tab, Some(status), cx))
-                                        .child(response_area),
-                                ),
-                        ),
+                    div().flex_1().min_w(px(0.)).flex().flex_col().child(self.render_request_bar(cx)).child(
+                        div()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .flex()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .flex()
+                                    .flex_col()
+                                    .border_r_1()
+                                    .border_color(rgb(t.border))
+                                    .child(self.render_tabs(
+                                        Pane::Request,
+                                        &["Body", "Headers", "Params"],
+                                        request_tab,
+                                        Some(self.render_body_type(cx)),
+                                        cx,
+                                    ))
+                                    .child(request_area),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .flex()
+                                    .flex_col()
+                                    .child({
+                                        let actions = self.render_response_actions(status, cx);
+                                        self.render_tabs(Pane::Response, &["Response", "Headers"], response_tab, Some(actions), cx)
+                                    })
+                                    .child(response_area),
+                            ),
+                    ),
                 ),
             )
             .child(self.render_status())
-            .children(self.render_settings())
-            .children(self.render_picker())
+            .children(self.render_settings(cx))
+            .children(self.render_picker(cx))
+            .children(self.render_menu(window.viewport_size(), cx))
     }
 }
 

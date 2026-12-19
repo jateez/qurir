@@ -9,8 +9,10 @@ impl Qurir {
         cx.stop_propagation();
         self.wake_cursor(cx);
 
-        if self.picker.is_some() {
-            self.picker_key(key, cx);
+        if self.menu.is_some() {
+            self.menu_key(key, window, cx);
+        } else if self.picker.is_some() {
+            self.picker_key(key, window, cx);
         } else if self.command.is_some() {
             self.command_key(key, window, cx);
         } else if self.settings_row.is_some() {
@@ -29,11 +31,15 @@ impl Qurir {
             match key.key {
                 Key::Enter => return self.send(cx),
                 Key::Char('s') => return self.run_command("w", window, cx),
+                Key::Char('p') if key.shift => return self.open_palette(),
                 Key::Char('h') => return self.move_left(),
                 Key::Char('l') => return self.move_right(),
                 Key::Char('j') => return self.move_down(),
                 Key::Char('k') => return self.move_up(),
                 _ => {}
+            }
+            if !self.settings.vim && self.ctrl_shortcut(key) {
+                return;
             }
         }
 
@@ -46,6 +52,7 @@ impl Qurir {
         let tab_response = self.response_tab;
         let sending = self.sending.is_some();
         let chain_running = self.chain.is_some();
+        let vim = self.settings.vim;
         let Some(text_pane) = self.text_pane_mut(pane, tab_request, tab_response) else { return };
         let editor = &mut text_pane.editor;
         let idle = editor.mode() == Mode::Normal && editor.pending_keys().is_empty();
@@ -59,6 +66,19 @@ impl Qurir {
         }
         if idle && key.key == Key::Esc && chain_running {
             return self.cancel_chain();
+        }
+        // A curl command pasted into the URL bar fills the whole request.
+        let pasting = if vim { idle && matches!(key.key, Key::Char('p' | 'P')) && !key.ctrl } else { key == KeyPress::ctrl('v') };
+        if pane == Pane::Url && pasting && cx.read_from_clipboard().and_then(|c| c.text()).is_some_and(|t| curl::is_curl(&t)) {
+            match self.paste_curl(false, None, cx) {
+                Ok(msg) => self.info(msg),
+                Err(e) => self.error(format!("{e:#}")),
+            }
+            return;
+        }
+        // With vim off, Tab leaves the one-line URL bar (spaces would be junk).
+        if pane == Pane::Url && !vim && matches!(key.key, Key::Tab) && !key.ctrl {
+            return self.next_tab();
         }
         // The URL bar is one line: Enter sends instead of breaking it.
         if pane == Pane::Url && key == KeyPress::key(Key::Enter) {
@@ -90,19 +110,78 @@ impl Qurir {
         match (key.key, key.ctrl) {
             (Key::Char(':'), false) => self.open_command_line(""),
             (Key::Enter, _) => self.send(cx),
-            (Key::Tab, false) => self.next_tab(),
+            (Key::Tab, _) => self.next_tab(),
             (Key::BackTab, _) => self.prev_tab(),
+            // Vim off: Esc with nothing selected stops what's running.
+            (Key::Esc, false) if self.sending.is_some() => self.cancel_send(),
+            (Key::Esc, false) if self.chain.is_some() => self.cancel_chain(),
             _ => {}
         }
     }
 
-    pub(super) fn sidebar_key(&mut self, key: KeyPress, window: &mut Window, cx: &mut Context<Self>) {
-        let count = self.workspace.requests.len();
+    /// Vim off: the usual editor shortcuts for things the space leader does
+    /// with vim on. Returns whether the key was one of them.
+    fn ctrl_shortcut(&mut self, key: KeyPress) -> bool {
+        // Ctrl-P cycles an open completion menu instead.
+        let (pane, rt, st) = (self.pane, self.request_tab, self.response_tab);
+        let completing = self.text_pane_mut(pane, rt, st).is_some_and(|p| p.editor.completion().is_some());
         match key.key {
-            Key::Char('j') | Key::Down => self.sidebar_index = (self.sidebar_index + 1).min(count.saturating_sub(1)),
-            Key::Char('k') | Key::Up => self.sidebar_index = self.sidebar_index.saturating_sub(1),
-            Key::Char('g') => self.sidebar_index = 0,
-            Key::Char('G') => self.sidebar_index = count.saturating_sub(1),
+            Key::Char('p') if !completing => self.open_picker(PickerKind::Request),
+            Key::Char('e') => self.open_picker(PickerKind::Environment),
+            Key::Char('o') => self.open_picker(PickerKind::Workspace),
+            Key::Char(',') => self.settings_row = Some(0),
+            Key::Char('b') => self.toggle_sidebar(),
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn toggle_sidebar(&mut self) {
+        self.sidebar_open = !self.sidebar_open;
+        if !self.sidebar_open && self.pane == Pane::Sidebar {
+            self.pane = Pane::Url;
+        }
+    }
+
+    pub(super) fn sidebar_key(&mut self, key: KeyPress, window: &mut Window, cx: &mut Context<Self>) {
+        // Vim off: typing in the list searches it (arrows still move).
+        if let (Key::Char(c), false, false) = (key.key, key.ctrl, self.settings.vim) {
+            self.open_picker(PickerKind::Request);
+            if let Some(picker) = &mut self.picker {
+                picker.push(c);
+            }
+            return;
+        }
+        // Requests you can land on: not inside a folded folder.
+        let visible: Vec<usize> = self
+            .sidebar_rows()
+            .into_iter()
+            .filter_map(|row| match row {
+                SidebarRow::Request(i) => Some(i),
+                SidebarRow::Folder(_) => None,
+            })
+            .collect();
+        let at = visible.iter().position(|&i| i == self.sidebar_index);
+        let step = |forward: bool| -> Option<usize> {
+            match at {
+                Some(at) if forward => visible.get(at + 1).copied(),
+                Some(at) => at.checked_sub(1).map(|a| visible[a]),
+                None => visible.first().copied(),
+            }
+        };
+        match key.key {
+            Key::Char('j') | Key::Down => self.sidebar_index = step(true).unwrap_or(self.sidebar_index),
+            Key::Char('k') | Key::Up => self.sidebar_index = step(false).unwrap_or(self.sidebar_index),
+            Key::Char('g') | Key::Home => self.sidebar_index = visible.first().copied().unwrap_or(0),
+            Key::Char('G') | Key::End => self.sidebar_index = visible.last().copied().unwrap_or(0),
+            // Fold or unfold the selected request's folder.
+            Key::Char('h') | Key::Left | Key::Char('z') => {
+                if let Some(folder) = self.workspace.requests.get(self.sidebar_index).map(|r| r.folder().to_string()) {
+                    if !folder.is_empty() && !self.collapsed.remove(&folder) {
+                        self.collapsed.insert(folder);
+                    }
+                }
+            }
             Key::Enter | Key::Char('l') | Key::Char('o') => {
                 let id = self.workspace.requests.get(self.sidebar_index).map(|r| r.id.clone());
                 if id.is_some() {
@@ -144,12 +223,7 @@ impl Qurir {
             "fc" => self.open_picker(PickerKind::Chain),
             "," => self.settings_row = Some(0),
             "ft" => self.open_picker(PickerKind::Theme),
-            "e" => {
-                self.sidebar_open = !self.sidebar_open;
-                if !self.sidebar_open && self.pane == Pane::Sidebar {
-                    self.pane = Pane::Url;
-                }
-            }
+            "e" => self.toggle_sidebar(),
             "x" => self.send(cx),
             "w" => match self.save(None) {
                 Ok(msg) => self.info(msg),
@@ -213,7 +287,7 @@ impl Qurir {
         }
     }
 
-    pub(super) fn picker_key(&mut self, key: KeyPress, cx: &mut Context<Self>) {
+    pub(super) fn picker_key(&mut self, key: KeyPress, window: &mut Window, cx: &mut Context<Self>) {
         let Some(picker) = self.picker.as_mut() else { return };
         match (key.key, key.ctrl) {
             (Key::Esc, _) | (Key::Char('c' | '['), true) => {
@@ -230,7 +304,7 @@ impl Qurir {
                 let kind = picker.kind;
                 self.picker = None;
                 if let Some(item) = chosen {
-                    self.pick(kind, item, cx);
+                    self.pick(kind, item, window, cx);
                 }
                 return;
             }
@@ -276,13 +350,24 @@ impl Qurir {
         self.pane = pane;
     }
 
-    /// A click in a text pane: place the cursor; a double click selects the
-    /// word (`viw`), a triple click the line (`V`).
-    pub(super) fn click_text(&mut self, pane: Pane, at: gpui::Point<gpui::Pixels>, clicks: usize, cx: &mut Context<Self>) {
+    /// A click in a text pane: place the cursor (Shift extends the
+    /// selection); a double click selects the word, a triple click the line.
+    pub(super) fn click_text(&mut self, pane: Pane, at: gpui::Point<gpui::Pixels>, clicks: usize, shift: bool, cx: &mut Context<Self>) {
         let (rt, st) = (self.request_tab, self.response_tab);
         let Some(p) = self.text_pane_mut(pane, rt, st) else { return };
         let Some(pos) = p.position_at(at) else { return };
+        if shift {
+            return p.editor.extend_to(pos);
+        }
         p.editor.click(pos);
+        if !p.editor.is_modal() {
+            match clicks {
+                2 => p.editor.select_word(),
+                3.. => p.editor.select_line(),
+                _ => {}
+            }
+            return;
+        }
         let keys = match clicks {
             2 => "viw",
             3 => "V",

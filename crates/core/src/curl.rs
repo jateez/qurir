@@ -2,7 +2,7 @@
 
 use anyhow::{bail, Context, Result};
 
-use crate::model::{Body, BodyData, FormField, HttpSpec, KeyValue};
+use crate::model::{Body, BodyData, FormField, HttpSpec, KeyValue, SampleResponse};
 use crate::request::{PartValue, PreparedBody, PreparedRequest};
 
 /// Which shell the command is quoted for.
@@ -171,6 +171,107 @@ pub fn from_curl(command: &str) -> Result<HttpSpec> {
     Ok(spec)
 }
 
+/// A pasted curl command, and the response that came with it, if the paste
+/// had one (output of `curl -i`, `curl -v`, or a body printed after it).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pasted {
+    pub request: HttpSpec,
+    pub response: Option<SampleResponse>,
+}
+
+/// Does this text start with a curl command?
+pub fn is_curl(text: &str) -> bool {
+    let t = text.trim_start();
+    ["curl ", "curl.exe ", "curl\t", "curl.exe\t"].iter().any(|p| t.starts_with(p))
+}
+
+/// Parse a paste: a curl command, then optionally what it printed.
+pub fn from_paste(text: &str) -> Result<Pasted> {
+    let text = text.trim_start();
+    let end = command_end(text);
+    let request = from_curl(&text[..end])?;
+    Ok(Pasted { request, response: parse_response(&text[end..]) })
+}
+
+/// Where the command stops: the first line break outside quotes that isn't
+/// a line continuation (`\`, `` ` `` or `^` before it).
+fn command_end(text: &str) -> usize {
+    let (mut single, mut double, mut escaped) = (false, false, false);
+    let mut prev = '\0';
+    for (i, c) in text.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' && !single {
+            escaped = true;
+        } else if c == '\'' && !double {
+            single = !single;
+        } else if c == '"' && !single {
+            double = !double;
+        } else if c == '\n' && !single && !double {
+            let continued = matches!(prev, '`' | '^') || (prev == '\r' && matches!(text[..i - 1].chars().last(), Some('`' | '^')));
+            if !continued {
+                return i;
+            }
+        }
+        if c != '\r' {
+            prev = c;
+        }
+    }
+    text.len()
+}
+
+/// `HTTP/1.1 200 OK`, headers, a blank line, the body. `curl -v` prefixes
+/// response lines with `< ` and its own chatter with `* ` / `> `. Text with
+/// no status line is a body on its own (status 0: not known).
+fn parse_response(text: &str) -> Option<SampleResponse> {
+    let text = text.trim_start_matches(['\r', '\n']);
+    if text.trim().is_empty() {
+        return None;
+    }
+    if text.lines().any(|l| l.starts_with("< HTTP/")) {
+        // `curl -v`: `< ` lines are the response head; the body is the
+        // unprefixed lines after it. `*`, `>` and `{ [` lines are curl's own.
+        let mut head: Vec<&str> = Vec::new();
+        let mut body: Vec<&str> = Vec::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("< ").or(if line == "<" { Some("") } else { None }) {
+                // A redirect or `100 Continue` starts over.
+                if rest.starts_with("HTTP/") {
+                    head.clear();
+                    body.clear();
+                }
+                if !rest.is_empty() {
+                    head.push(rest);
+                }
+            } else if !head.is_empty() && !line.starts_with(['*', '>']) && !line.starts_with("{ [") && !line.starts_with("} [") {
+                body.push(line);
+            }
+        }
+        return head_and_body(&head, body.join("\n").trim_end().to_string());
+    }
+    if !text.starts_with("HTTP/") {
+        return Some(SampleResponse { status: 0, headers: Vec::new(), body: text.trim_end().to_string() });
+    }
+    // `curl -i`: a redirect or `100 Continue` block comes first; use the last.
+    let normalized = text.replace("\r\n", "\n");
+    let mut rest = normalized.as_str();
+    loop {
+        let (head, body) = rest.split_once("\n\n").unwrap_or((rest, ""));
+        if body.starts_with("HTTP/") {
+            rest = body;
+            continue;
+        }
+        let head: Vec<&str> = head.lines().collect();
+        return head_and_body(&head, body.trim_end().to_string());
+    }
+}
+
+fn head_and_body(head: &[&str], body: String) -> Option<SampleResponse> {
+    let status = head.first()?.split_whitespace().nth(1)?.parse().ok()?;
+    let headers =
+        head[1..].iter().filter_map(|l| l.split_once(':')).map(|(name, value)| KeyValue::new(name.trim(), value.trim())).collect();
+    Some(SampleResponse { status, headers, body })
+}
 fn looks_like_json(text: &str) -> bool {
     let t = text.trim_start();
     (t.starts_with('{') || t.starts_with('[')) && serde_json::from_str::<serde_json::Value>(text).is_ok()
@@ -214,6 +315,34 @@ mod tests {
         assert!(out.contains(r#"'{"username":"it'\''s"}'"#));
     }
 
+    #[test]
+    fn pastes_with_and_without_a_response() {
+        let plain = from_paste("curl https://api.dev/users \\\n  -H 'Accept: application/json'\n").unwrap();
+        assert_eq!(plain.request.url, "https://api.dev/users");
+        assert_eq!(plain.response, None);
+
+        let with_i = "curl -i https://api.dev/users\r\nHTTP/1.1 100 Continue\r\n\r\nHTTP/2 201 Created\r\ncontent-type: application/json\r\n\r\n{\"id\": 7}\r\n";
+        let pasted = from_paste(with_i).unwrap();
+        let response = pasted.response.unwrap();
+        assert_eq!(response.status, 201);
+        assert_eq!(response.headers[0], KeyValue::new("content-type", "application/json"));
+        assert_eq!(response.body, "{\"id\": 7}");
+
+        let verbose = "curl -v https://api.dev/x\n*   Trying 127.0.0.1:443...\n> GET /x HTTP/1.1\n> Host: api.dev\n>\n< HTTP/1.1 404 Not Found\n< content-length: 9\n<\nnot found\n* Connection #0 left intact\n";
+        let response = from_paste(verbose).unwrap().response.unwrap();
+        assert_eq!((response.status, response.body.as_str()), (404, "not found"));
+        assert_eq!(response.headers.len(), 1);
+
+        // A body printed after the command, no status line.
+        let body_only = from_paste("curl https://api.dev/x\n{\"ok\":true}").unwrap().response.unwrap();
+        assert_eq!((body_only.status, body_only.body.as_str()), (0, "{\"ok\":true}"));
+
+        // A quoted body may span lines: that's still the command.
+        let multi = from_paste("curl https://api.dev/x --data-raw '{\n  \"a\": 1\n}'").unwrap();
+        assert_eq!(multi.request.body.unwrap().text(), "{\n  \"a\": 1\n}");
+        assert!(multi.response.is_none());
+        assert!(is_curl("  curl.exe https://x") && !is_curl("curly"));
+    }
     #[test]
     fn multipart_and_get_defaults() {
         let spec = from_curl("curl https://x/upload -F file=@/tmp/a.pdf -F note=hi").unwrap();

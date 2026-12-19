@@ -247,7 +247,38 @@ impl Workspace {
         let path = self.requests_root.join(format!("{id}.yml"));
         write_yaml(&path, &file)?;
         self.requests.push(RequestEntry { id: id.to_string(), path, file });
+        sort_requests(&mut self.requests);
         Ok(())
+    }
+
+    /// Move a request to a new name (and folder). Its file moves with it.
+    pub fn rename_request(&mut self, id: &str, new_id: &str) -> Result<()> {
+        anyhow::ensure!(is_safe_id(new_id), "request names are folder/name paths inside the workspace: {new_id}");
+        anyhow::ensure!(self.request(new_id).is_none(), "{new_id} already exists");
+        let entry = self.requests.iter_mut().find(|r| r.id == id).with_context(|| format!("no request {id}"))?;
+        let path = self.requests_root.join(format!("{new_id}.yml"));
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        fs::rename(&entry.path, &path).with_context(|| format!("moving {}", entry.path.display()))?;
+        entry.id = new_id.to_string();
+        entry.path = path;
+        sort_requests(&mut self.requests);
+        Ok(())
+    }
+
+    /// Delete a request's file. Folders it leaves empty stay on disk.
+    pub fn delete_request(&mut self, id: &str) -> Result<()> {
+        let index = self.requests.iter().position(|r| r.id == id).with_context(|| format!("no request {id}"))?;
+        fs::remove_file(&self.requests[index].path).with_context(|| format!("deleting {}", self.requests[index].path.display()))?;
+        self.requests.remove(index);
+        Ok(())
+    }
+
+    /// The request's URL with the base URL and folder prefixes in front, as
+    /// it is sent (variables not filled in yet).
+    pub fn full_url(&self, id: &str, url: &str) -> String {
+        self.resolve_url(&folder_chain(id), url)
     }
 
     pub fn save_environment(&mut self, file: EnvironmentFile) -> Result<()> {
@@ -310,13 +341,17 @@ fn load_items(dir: &Path) -> Result<(BTreeMap<String, ItemFile>, Vec<RequestEntr
         }
     }
 
-    // Folder first, then `seq`, then id.
+    sort_requests(&mut requests);
+    Ok((folders, requests))
+}
+
+/// Folder first, then `seq`, then id.
+fn sort_requests(requests: &mut [RequestEntry]) {
     requests.sort_by(|a, b| {
         let seq_a = a.file.info.seq.unwrap_or(f64::MAX);
         let seq_b = b.file.info.seq.unwrap_or(f64::MAX);
         a.folder().cmp(b.folder()).then(seq_a.total_cmp(&seq_b)).then(a.id.cmp(&b.id))
     });
-    Ok((folders, requests))
 }
 
 fn load_environments(dir: &Path) -> Result<Vec<EnvironmentEntry>> {

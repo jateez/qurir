@@ -1,7 +1,8 @@
 //! The settings screen: only the options worth changing often. Everything
 //! else lives in `settings.toml` (`:settings file`).
 //!
-//! j/k move, h/l (or Enter/Space) change, Esc closes. Text values like the
+//! j/k (or arrows) move, h/l (or Enter/Space) change, Esc closes; rows are
+//! clickable too. Text values like the
 //! font open the command line pre-filled, so typing works like everywhere else.
 
 use crate::settings::{Settings, ThemeMode};
@@ -13,6 +14,7 @@ pub enum Row {
     LightTheme,
     Font,
     FontSize,
+    Vim,
     RelativeNumbers,
     Wrap,
     HighlightYank,
@@ -30,6 +32,7 @@ pub const ROWS: &[Row] = &[
     Row::LightTheme,
     Row::Font,
     Row::FontSize,
+    Row::Vim,
     Row::RelativeNumbers,
     Row::Wrap,
     Row::HighlightYank,
@@ -56,7 +59,7 @@ impl Row {
     pub fn section(self) -> Option<&'static str> {
         match self {
             Row::Appearance => Some("Look"),
-            Row::RelativeNumbers => Some("Editing"),
+            Row::Vim => Some("Editing"),
             Row::Timeout => Some("Requests"),
             Row::WslDistro => Some("WSL"),
             _ => None,
@@ -70,6 +73,7 @@ impl Row {
             Row::LightTheme => "Light theme",
             Row::Font => "Font",
             Row::FontSize => "Font size",
+            Row::Vim => "Vim keys",
             Row::RelativeNumbers => "Relative line numbers",
             Row::Wrap => "Wrap long lines",
             Row::HighlightYank => "Flash yanked text",
@@ -94,6 +98,7 @@ impl Row {
             Row::LightTheme => s.light_theme.clone(),
             Row::Font => s.editor_font.clone(),
             Row::FontSize => format!("{}", s.editor_font_size),
+            Row::Vim => on(s.vim),
             Row::RelativeNumbers => on(s.relative_line_numbers),
             Row::Wrap => on(s.wrap),
             Row::HighlightYank => on(s.highlight_yank),
@@ -133,6 +138,7 @@ impl Row {
                 s.editor_font_size = step(s.editor_font_size, 1., 8., 40.);
                 s.ui_font_size = s.editor_font_size + 1.;
             }
+            Row::Vim => s.vim = !s.vim,
             Row::RelativeNumbers => s.relative_line_numbers = !s.relative_line_numbers,
             Row::Wrap => s.wrap = !s.wrap,
             Row::HighlightYank => s.highlight_yank = !s.highlight_yank,

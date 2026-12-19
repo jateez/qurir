@@ -114,24 +114,100 @@ impl Qurir {
         }
     }
 
-    /// Replace the current request with a curl command from the clipboard.
-    pub(super) fn paste_curl(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
-            return self.error("The clipboard has no text");
-        };
-        match curl::from_curl(&text) {
-            Ok(http) => {
-                let text = RequestText::from_spec(&http);
-                self.url.editor.set_text(&text.url);
-                self.headers.editor.set_text(&text.headers);
-                self.params.editor.set_text(&text.params);
-                self.body.editor.set_text(&text.body);
-                self.info("Filled from curl. :w folder/name to keep it");
-            }
-            Err(e) => self.error(format!("not a curl command: {e:#}")),
-        }
+    /// A curl command on the clipboard: fill this request with it, or make a
+    /// new request from it. A response pasted with it (`curl -i` or `-v`
+    /// output) shows in the response pane and is kept as a sample.
+    pub(super) fn paste_curl(&mut self, new: bool, name: Option<&str>, cx: &mut Context<Self>) -> Result<String> {
+        let text = cx.read_from_clipboard().and_then(|c| c.text()).ok_or_else(|| anyhow!("the clipboard has no text"))?;
+        self.apply_curl(&text, new, name)
     }
 
+    pub(super) fn apply_curl(&mut self, text: &str, new: bool, name: Option<&str>) -> Result<String> {
+        let pasted = curl::from_paste(text).map_err(|e| anyhow!("not a curl command: {e:#}"))?;
+        let sample = pasted.response.clone().map(|response| Sample {
+            name: if response.status == 0 { "Pasted response".into() } else { format!("{} (pasted)", response.status) },
+            request: Some(pasted.request.clone()),
+            response,
+        });
+
+        let message = if new {
+            if self.workspace.root.as_os_str().is_empty() {
+                bail!("open a workspace folder first");
+            }
+            let id = match name {
+                Some(name) => request_id(name)?,
+                None => self.name_for(&pasted.request),
+            };
+            if self.workspace.request(&id).is_some() {
+                bail!("{id} already exists");
+            }
+            // Saved as parsed, so what the editors don't show (basic auth
+            // from -u) is kept.
+            let file = ItemFile {
+                info: Info { name: id.rsplit('/').next().unwrap_or(&id).to_string(), kind: "http".into(), ..Default::default() },
+                http: Some(pasted.request.clone()),
+                samples: sample.iter().cloned().collect(),
+                ..Default::default()
+            };
+            Arc::make_mut(&mut self.workspace).save_request(&id, file)?;
+            self.open_request(Some(id.clone()));
+            self.move_pane(Pane::Url);
+            match &sample {
+                Some(_) => format!("Made {id} from curl, with the pasted response as a sample"),
+                None => format!("Made {id} from curl"),
+            }
+        } else {
+            self.show_request_text(&RequestText::from_spec(&pasted.request));
+            match (self.current.clone(), sample) {
+                (Some(id), Some(sample)) => {
+                    let name = sample.name.clone();
+                    let mut file = self.workspace.request(&id).map(|e| e.file.clone()).ok_or_else(|| anyhow!("no request {id}"))?;
+                    file.samples.push(sample);
+                    Arc::make_mut(&mut self.workspace).save_request(&id, file)?;
+                    format!("Filled from curl; the response is saved as sample \"{name}\". Ctrl-S keeps the request")
+                }
+                (None, Some(sample)) => {
+                    self.pending_sample = Some(sample);
+                    "Filled from curl. Save it (Ctrl-S or :w folder/name) to keep it and its response as a sample".into()
+                }
+                (_, None) => "Filled from curl. Ctrl-S (or :w folder/name) keeps it".into(),
+            }
+        };
+        if let Some(response) = &pasted.response {
+            self.show_pasted_response(response);
+        }
+        Ok(message)
+    }
+
+    /// A name for a request made from curl: the end of its URL path,
+    /// `-2`, `-3`... if taken.
+    fn name_for(&self, http: &HttpSpec) -> String {
+        let path = http.url.split(['?', '#']).next().unwrap_or("");
+        let path = path.split_once("://").map_or(path, |(_, rest)| rest.split_once('/').map_or("", |(_, p)| p));
+        let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty() && !p.starts_with("{{")).collect();
+        let base = match parts.as_slice() {
+            [.., parent, last] if last.chars().all(|c| c.is_ascii_digit()) => format!("{parent}-{last}"),
+            [.., last] => last.to_string(),
+            [] => "request".into(),
+        };
+        let base = request_id(&base).unwrap_or_else(|_| "request".into());
+        let base = format!("{}-{base}", http.method.to_ascii_lowercase());
+        (1..)
+            .map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") })
+            .find(|id| self.workspace.request(id).is_none())
+            .unwrap_or(base)
+    }
+
+    fn show_pasted_response(&mut self, response: &SampleResponse) {
+        let kind = pretty::detect("", response.body.as_bytes());
+        self.response.editor.set_text(&pretty::pretty(kind, &response.body));
+        self.response.language = language_for(kind);
+        let headers: Vec<(String, String)> = response.headers.iter().map(|kv| (kv.name.clone(), kv.value.clone())).collect();
+        self.response_headers.editor.set_text(&headers_text(&headers));
+        let status = if response.status == 0 { "response".to_string() } else { response.status.to_string() };
+        self.status_line = Some((response.status, format!("{status}  ·  pasted with the curl command")));
+        self.last = None;
+    }
     pub(super) fn save_sample(&mut self, name: Option<&str>) -> Result<String> {
         let id = self.current.clone().ok_or_else(|| anyhow!("save the request first (:w folder/name)"))?;
         let last = self.last.as_ref().ok_or_else(|| anyhow!("send the request first"))?;
