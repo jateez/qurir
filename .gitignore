@@ -2,3 +2,6 @@
 /target-win
 .apiclient/
 *.db
+# Local tooling: build helpers and git hooks stay on this machine.
+/scripts/
+/.githooks/

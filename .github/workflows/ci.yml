@@ -81,5 +81,21 @@ jobs:
         with:
           key: asan
           workspaces: ". -> target/asan"
+      # A program that leaks on purpose must be reported first: otherwise the
+      # sanitizer isn't on, and a clean run below would mean nothing.
+      - name: Control (a deliberate leak is caught)
+        run: |
+          echo 'fn main() { std::mem::forget(Box::new([7u8; 4096])); }' > "$RUNNER_TEMP/leak.rs"
+          rustc +nightly -Zsanitizer=address --target x86_64-unknown-linux-gnu -o "$RUNNER_TEMP/leak" "$RUNNER_TEMP/leak.rs"
+          # It exits with an error by design; keep its report, not its status.
+          report=$(ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/leak" 2>&1 || true)
+          if grep -q "LeakSanitizer: detected memory leaks" <<<"$report"; then
+            echo "the sanitizer is on"
+          else
+            echo "::error::a deliberate leak was not reported; the sanitizer is not working"; exit 1
+          fi
       - name: LeakSanitizer over the core and vim tests
-        run: scripts/leak-check.sh
+        env:
+          RUSTFLAGS: -Zsanitizer=address
+          ASAN_OPTIONS: detect_leaks=1
+        run: cargo +nightly test -p qurir-core -p qurir-vim --lib --target x86_64-unknown-linux-gnu --target-dir target/asan --locked

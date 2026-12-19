@@ -111,15 +111,14 @@ The source lives in WSL; the app is built for Windows.
 Tools):
 
 ```powershell
-powershell -File \\wsl.localhost\Ubuntu\home\<you>\...\scripts\build-windows.ps1            # release build
-powershell -File ...\scripts\build-windows.ps1 -Mode test   # app tests
-powershell -File ...\scripts\build-windows.ps1 -Mode clippy
-powershell -File ...\scripts\build-windows.ps1 -Mode bench  # redraw timing with big content
+$env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\qurir-build\target"   # build on the Windows disk: faster
+cargo build --release -p qurir --manifest-path \\wsl.localhost\Ubuntu\home\<you>\...\Cargo.toml
+cargo test -p qurir --manifest-path ...\Cargo.toml
+cargo test --release -p qurir --manifest-path ...\Cargo.toml frame_cost -- --ignored --nocapture   # redraw timing
 ```
 
-The build output goes to `%LOCALAPPDATA%\qurir-build\target`, not the WSL
-folder, for speed. The app is then at
-`%LOCALAPPDATA%\qurir-build\target\release\qurir.exe`.
+The app is then at `%LOCALAPPDATA%\qurir-build\target\release\qurir.exe`.
+Releases on GitHub have it ready-built.
 
 **WSL** (needs GPUI's system packages: `pkg-config clang libxkbcommon-x11-dev
 libx11-xcb-dev libzstd-dev libfontconfig1-dev libwayland-dev libvulkan-dev`):
@@ -128,28 +127,16 @@ libx11-xcb-dev libzstd-dev libfontconfig1-dev libwayland-dev libvulkan-dev`):
 cargo test --workspace     # every test, the window tests included
 cargo clippy --workspace --all-targets
 cargo fmt --all
-scripts/leak-check.sh      # LeakSanitizer; add --miri for Miri on the vim crate
 cargo run -p qurir-vim --release --example perf_probe
 ```
 
 ## Commits, CI and releases
 
-Once per clone, turn on the hooks in `.githooks`:
-
-```sh
-git config core.hooksPath .githooks
-```
-
-Before each commit they check formatting, and they refuse a commit whose files,
-message or author email match a pattern in `.git/info/private-words` (one
-extended regex per line). That file is yours alone: git never commits or pushes
-it.
-
 GitHub Actions (`.github/workflows`):
 
 - **CI**, on every push to `main` and every pull request: formatting, clippy with
   zero warnings and every test on Linux and on Windows (the window tests drive
-  the real app headlessly), and a LeakSanitizer run. The Windows job attaches
+  the real app headlessly), and a LeakSanitizer run over the core and vim tests. The Windows job attaches
   the built `qurir.exe` to the run.
 - **Release**, on a version tag. Bump `version` in `Cargo.toml`, commit, then:
 
@@ -160,7 +147,8 @@ GitHub Actions (`.github/workflows`):
   The app is tested, built from that commit and published as a GitHub release
   with its SHA-256 checksum. A tag that doesn't match `Cargo.toml` is refused.
 
-Dependabot proposes dependency and action updates weekly. Actions are pinned to
+Dependabot proposes minor and patch updates monthly; major versions are
+upgraded by hand. Actions are pinned to
 exact commits.
 
 ## Layout
