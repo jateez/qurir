@@ -79,6 +79,9 @@ pub fn from_curl(command: &str) -> Result<HttpSpec> {
         .replace("`\n", " ")
         .replace("^\r\n", " ")
         .replace("^\n", " ");
+    // Chrome's "Copy as cURL (cmd)" escapes with ^ (`^"url^"`, `\^"` in a
+    // body): undone, it's ordinary double-quoted shell words.
+    let joined = if joined.contains("^\"") { unescape_cmd(&joined) } else { joined };
     let args = shell_words::split(&joined).context("could not split the curl command")?;
 
     let mut iter = args.into_iter();
@@ -169,6 +172,19 @@ pub fn from_curl(command: &str) -> Result<HttpSpec> {
         bail!("the curl command has no URL");
     }
     Ok(spec)
+}
+
+/// cmd.exe's escape: `^x` is `x`.
+fn unescape_cmd(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '^' => out.extend(chars.next()),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// A pasted curl command, and the response that came with it, if the paste
@@ -292,6 +308,15 @@ fn parse_form(text: &str) -> Vec<FormField> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn reads_chrome_copy_as_curl_for_cmd() {
+        let cmd = "curl ^\"https://api.example.com/v1/items?a=1^&b=2^\" ^\r\n  -H ^\"accept: application/json^\" ^\r\n  --data-raw ^\"^{^\\^\"name^\\^\":^\\^\"x y^\\^\"^}^\"";
+        let spec = from_curl(cmd).unwrap();
+        assert_eq!(spec.url, "https://api.example.com/v1/items?a=1&b=2");
+        assert_eq!(spec.method, "POST");
+        assert_eq!(spec.headers[0].value, "application/json");
+        assert_eq!(spec.body.unwrap().data, Some(BodyData::Text(r#"{"name":"x y"}"#.into())));
+    }
     #[test]
     fn round_trips_a_json_post() {
         let cmd = r#"curl 'https://api.dev/auth/login' \

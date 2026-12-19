@@ -142,7 +142,8 @@ impl Qurir {
             ThemeMode::Light => (Icon::Sun, "Light theme: click for dark"),
             ThemeMode::System => (Icon::Monitor, "Following Windows: click for light"),
         };
-        let settings_tip = if self.settings.vim { "Settings  ␣," } else { "Settings  Ctrl-," };
+        let settings_tip = if self.settings.vim { "Settings  Space ," } else { "Settings  Ctrl-," };
+        let env_color = self.env_color();
         div()
             .h(px(TOP_BAR_HEIGHT))
             .flex_shrink_0()
@@ -151,8 +152,12 @@ impl Qurir {
             .gap(px(4.))
             .px(px(8.))
             .bg(rgb(t.panel))
-            .border_b_1()
-            .border_color(rgb(t.border))
+            // A coloured environment draws a line under the whole bar, so
+            // which one you're on is never missed.
+            .map(|d| match env_color {
+                Some(c) => d.border_b_2().border_color(rgb(c)),
+                None => d.border_b_1().border_color(rgb(t.border)),
+            })
             .child(
                 self.clickable(Style::Flat, cx, |this, event, _, _| {
                     let at = gpui::point(event.position.x, event.position.y + px(14.));
@@ -168,8 +173,10 @@ impl Qurir {
                     let at = gpui::point(event.position.x, event.position.y + px(14.));
                     this.open_env_menu(at);
                 })
-                .text_color(rgb(t.syntax.variable))
-                .child(Icon::Layers.draw(size, t.syntax.variable))
+                .text_color(rgb(env_color.unwrap_or(t.syntax.variable)))
+                // Tinted with its colour (about 15% over the bar).
+                .when_some(env_color, |d, c| d.bg(gpui::rgba((c << 8) | 0x26)))
+                .child(Icon::Layers.draw(size, env_color.unwrap_or(t.syntax.variable)))
                 .child(env)
                 .child(Icon::ChevronDown.draw(size - 2., t.muted)),
             )

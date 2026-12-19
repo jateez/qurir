@@ -61,7 +61,10 @@ impl Qurir {
         if key.ctrl {
             let vim = self.settings.vim;
             let typing_vim = vim && self.focused_mode() == Some(Mode::Insert);
+            let no_tabs = self.tabs.is_empty();
             match key.key {
+                // Nothing open: nothing to send or save.
+                Key::Enter | Key::Char('s') if no_tabs => return self.info("No open request: Ctrl-T for a new one"),
                 Key::Enter => return self.send(cx),
                 Key::Char('s') => return self.run_command("w", window, cx),
                 Key::Char('p') if key.shift => return self.open_palette(),
@@ -97,6 +100,18 @@ impl Qurir {
 
         if self.pane == Pane::Sidebar {
             return self.sidebar_key(key, window, cx);
+        }
+        // No tabs, so no editors: Enter starts a new request, : still works.
+        if self.tabs.is_empty() {
+            match key.key {
+                Key::Enter => {
+                    self.open_in_tab(None);
+                    self.move_pane(Pane::Url);
+                }
+                Key::Char(':') if self.settings.vim => self.open_command_line(""),
+                _ => {}
+            }
+            return;
         }
 
         let pane = self.pane;

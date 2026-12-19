@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use gpui::{
-    div, prelude::*, px, rgb, App, ClipboardItem, Context, Div, FocusHandle, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ScrollEvent, SharedString, Stateful, StyledText, Subscription, Task, Window, WindowAppearance,
+    div, prelude::*, px, relative, rgb, App, ClipboardItem, Context, Div, FocusHandle, HighlightStyle, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ScrollEvent, SharedString, Stateful, StyledText, Subscription, Task, Window, WindowAppearance,
 };
 use qurir_core::chain::{self, StepResult};
 use qurir_core::cookie_vault::{self, CookieVault};
@@ -234,6 +234,11 @@ pub struct Qurir {
     request_tab: RequestTab,
     response_tab: ResponseTab,
     sidebar_open: bool,
+    /// Dragged by the sidebar's edge.
+    sidebar_width: f32,
+    /// The request's part of the space beside the sidebar (the response
+    /// has the rest).
+    request_share: f32,
     sidebar_index: usize,
     sidebar_top: usize,
     /// Folders folded shut in the sidebar.
@@ -343,6 +348,8 @@ impl Qurir {
             request_tab: RequestTab::Body,
             response_tab: ResponseTab::Body,
             sidebar_open: true,
+            sidebar_width: layout::DEFAULT_SIDEBAR,
+            request_share: layout::DEFAULT_SHARE,
             sidebar_index: 0,
             sidebar_top: 0,
             collapsed: HashSet::new(),
@@ -687,7 +694,7 @@ impl Qurir {
         }
         // In a tab of its own, like "New request" in other clients (an
         // empty, untouched tab is used as is).
-        self.open_in_tab(None);
+        self.open_blank();
         // A new request starts with its URL.
         self.move_pane(Pane::Url);
         self.save(Some(&id))
@@ -700,6 +707,14 @@ impl Qurir {
     fn restore(&mut self, session: Session) {
         if let Some(open) = session.sidebar_open {
             self.sidebar_open = open;
+        }
+        // Checked again as the window draws (layout clamps while dragging);
+        // here only nonsense is refused.
+        if session.sidebar_width.is_finite() && (100.0..=1000.0).contains(&session.sidebar_width) {
+            self.sidebar_width = session.sidebar_width;
+        }
+        if session.request_share.is_finite() && (0.1..=0.9).contains(&session.request_share) {
+            self.request_share = session.request_share;
         }
         self.request_tab = RequestTab::ALL.into_iter().find(|t| t.name() == session.request_tab).unwrap_or(RequestTab::Body);
         self.response_tab = if session.response_tab == "headers" { ResponseTab::Headers } else { ResponseTab::Body };
@@ -758,6 +773,8 @@ impl Qurir {
             tabs: self.tabs.iter().filter_map(|t| t.id.clone()).collect(),
             response_tab: if self.response_tab == ResponseTab::Headers { "headers" } else { "body" }.into(),
             sidebar_open: Some(self.sidebar_open),
+            sidebar_width: self.sidebar_width,
+            request_share: self.request_share,
             width: f32::from(size.width),
             height: f32::from(size.height),
             maximized: matches!(bounds, gpui::WindowBounds::Maximized(_)),
@@ -1060,6 +1077,7 @@ mod dialogs;
 mod env_editor;
 mod find_bar;
 mod input;
+mod layout;
 mod menus;
 mod overlays;
 mod pickers;

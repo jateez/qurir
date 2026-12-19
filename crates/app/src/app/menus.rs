@@ -87,7 +87,6 @@ impl Qurir {
     pub(super) fn open_new_menu(&mut self, at: gpui::Point<gpui::Pixels>) {
         let items = vec![
             MenuItem::new("New request…", MenuAction::Prompt("new ".into())).icon(Icon::FilePlus),
-            MenuItem::new("New request from curl", MenuAction::Run("curl new".into())).icon(Icon::Terminal),
             MenuItem::new("Import from Postman…", MenuAction::Browse(dialogs::Browse::Import)).icon(Icon::Import),
             MenuItem::new("Export to Postman…", MenuAction::Browse(dialogs::Browse::Export)).icon(Icon::Export),
         ];
@@ -103,7 +102,10 @@ impl Qurir {
             .iter()
             .map(|e| {
                 let name = e.file.name.clone();
-                let item = MenuItem::new(name.clone(), MenuAction::Run(format!("env {name}")));
+                let mut item = MenuItem::new(name.clone(), MenuAction::Run(format!("env {name}")));
+                if let Some(color) = e.file.color.as_deref().and_then(|c| self.theme.env_color(c)) {
+                    item = item.color(color);
+                }
                 if current.as_deref() == Some(name.as_str()) {
                     item.icon(Icon::Check)
                 } else {
@@ -116,6 +118,7 @@ impl Qurir {
         items.push(MenuItem::new("New environment…", MenuAction::Prompt("env new ".into())).icon(Icon::Plus));
         if let Some(name) = current {
             items.push(MenuItem::new(format!("Edit {name}…"), MenuAction::Run("env edit".into())).icon(Icon::Pencil));
+            items.push(MenuItem::new("Colour…", MenuAction::Prompt("envcolor ".into())).icon(Icon::Palette));
         }
         self.open_menu(at, Some("Environment".into()), items);
         if let Some(menu) = &mut self.menu {
@@ -144,7 +147,7 @@ impl Qurir {
 
     /// The workspace name in the top bar.
     pub(super) fn open_workspace_menu(&mut self, at: gpui::Point<gpui::Pixels>) {
-        let recent = if self.settings.vim { "␣fw" } else { "Ctrl-O" };
+        let recent = if self.settings.vim { "Space fw" } else { "Ctrl-O" };
         let mut items = vec![
             MenuItem::new("Open a folder…", MenuAction::Browse(dialogs::Browse::Workspace)).icon(Icon::FolderOpen),
             MenuItem::new("Recent workspaces…", MenuAction::Run("open".into())).icon(Icon::Folder).hint(recent),

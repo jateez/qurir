@@ -17,6 +17,7 @@ pub(super) const COMMANDS: &[(&str, &str)] = &[
     ("duplicate", "copy this request:  :duplicate [folder/name]"),
     ("edit", "reload the request from disk"),
     ("env", "switch environment;  :env new <name>  adds one;  :env edit  edits its variables"),
+    ("envcolor", "colour the environment, to tell them apart:  red, orange, yellow, green, blue, purple or none"),
     ("export", "export to Postman:  :export [folder]  (Downloads if none)"),
     ("font", "editor and UI font"),
     ("fontsize", "font size in points"),
@@ -58,7 +59,6 @@ pub(super) const PALETTE: &[(&str, &str, &str)] = &[
     ("Save request", "Ctrl-S", "w"),
     ("Save as…", "", "w "),
     ("New request…", "", "new "),
-    ("New request from curl on the clipboard", "", "curl new"),
     ("Fill this request from curl on the clipboard", "", "curl paste"),
     ("Copy as curl", "", "curl"),
     ("Rename request…", "", "rename "),
@@ -139,6 +139,7 @@ impl Qurir {
             "body" => all(BODY_TYPES.iter().map(|(name, _)| name.to_string()).collect()),
             "auth" => all(crate::form::AUTH_TYPES.iter().map(|(name, _)| name.to_string()).collect()),
             "table" => all(vec!["on".into(), "off".into()]),
+            "envcolor" => all(qurir_core::model::ENV_COLORS.iter().map(|c| c.to_string()).chain(["none".to_string()]).collect()),
             "unlet" => all(self.vars.keys().cloned().collect()),
             "let" if !arg.contains('=') => all(self.vars.keys().map(|k| format!("{k}=")).collect()),
             // Folders of existing requests, for `:new folder/name`.
@@ -216,6 +217,7 @@ impl Qurir {
                     Ok(None)
                 }
             },
+            "envcolor" => self.set_env_color(arg).map(Some),
             "env" => match arg {
                 Some(new) if new.starts_with("new ") => self.new_environment(&new[4..]).map(Some),
                 Some("edit") => self.edit_environment(None).map(|_| None),

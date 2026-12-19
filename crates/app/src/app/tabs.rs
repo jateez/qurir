@@ -52,28 +52,50 @@ impl Qurir {
     /// tab follows it.
     pub(super) fn sync_active_tab(&mut self) {
         let current = self.current.clone();
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            tab.id = current;
+        match self.tabs.get_mut(self.active_tab) {
+            Some(tab) => tab.id = current,
+            // Every tab was closed, and a request opened: it gets one.
+            None if current.is_some() => {
+                self.tabs.push(OpenTab { id: current, ..Default::default() });
+                self.active_tab = 0;
+            }
+            None => {}
         }
     }
 
+    /// Where a new tab goes: after the active one.
+    fn insert_tab(&mut self) {
+        self.stash_active();
+        let at = if self.tabs.is_empty() { 0 } else { self.active_tab + 1 };
+        self.tabs.insert(at, OpenTab::default());
+        self.active_tab = at;
+        self.trim_tabs();
+    }
+
     /// Open a request in its tab: the one it already has, or a new one.
-    /// `None` opens a blank new request.
+    /// `None` always opens a new blank tab (the + button, Ctrl-T).
     pub(super) fn open_in_tab(&mut self, id: Option<String>) {
         self.closing_tab = None;
         if let Some(i) = id.as_ref().and_then(|id| self.tabs.iter().position(|t| t.id.as_ref() == Some(id))) {
             return self.switch_tab(i);
         }
-        // A blank, untouched tab is reused rather than left behind.
-        let blank = self.tabs.get(self.active_tab).is_some_and(|t| t.id.is_none()) && !self.is_dirty();
+        // A saved request opened from a blank, untouched tab goes there
+        // rather than leaving the blank one behind.
+        let blank = id.is_some() && self.tabs.get(self.active_tab).is_some_and(|t| t.id.is_none()) && !self.is_dirty();
         if !blank {
-            self.stash_active();
-            self.tabs.insert(self.active_tab + 1, OpenTab::default());
-            self.active_tab += 1;
-            self.trim_tabs();
+            self.insert_tab();
         }
         self.open_request(id);
         self.clear_response();
+    }
+
+    /// A blank request to fill in: the active tab if it's blank and
+    /// untouched, else a new tab.
+    pub(super) fn open_blank(&mut self) {
+        let blank = self.tabs.get(self.active_tab).is_some_and(|t| t.id.is_none()) && !self.is_dirty();
+        if !blank {
+            self.open_in_tab(None);
+        }
     }
 
     pub(super) fn switch_tab(&mut self, index: usize) {
@@ -121,11 +143,14 @@ impl Qurir {
             self.closed_tabs.remove(0);
         }
         if self.tabs.is_empty() {
-            self.tabs.push(OpenTab::default());
+            // No tabs: the editors empty out, and "No open requests" shows.
             self.active_tab = 0;
-            // Nothing to compare with any more: start clean.
             self.current = None;
-            self.load_active();
+            self.open_request(None);
+            self.clear_response();
+            if matches!(self.pane, Pane::Url | Pane::Request | Pane::Response) {
+                self.pane = if self.sidebar_open { Pane::Sidebar } else { Pane::Url };
+            }
         } else if index == self.active_tab {
             self.active_tab = index.min(self.tabs.len() - 1);
             // The closed tab's text is not kept anywhere.
@@ -148,10 +173,7 @@ impl Qurir {
                 return self.switch_tab(i);
             }
             // Always a tab of its own (not the blank one, which may be in use).
-            self.stash_active();
-            self.tabs.insert(self.active_tab + 1, OpenTab::default());
-            self.active_tab += 1;
-            self.trim_tabs();
+            self.insert_tab();
             self.open_request(closed.id);
             self.clear_response();
             if let Some(draft) = closed.draft {

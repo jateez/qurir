@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::env_text::{self, SecretChange};
-use qurir_core::model::{EnvVar, EnvironmentFile};
+use qurir_core::model::{EnvVar, EnvironmentFile, ENV_COLORS};
 
 pub(super) struct EnvEditor {
     pub name: String,
@@ -62,6 +62,65 @@ impl Qurir {
         self.select_environment(Some(name.into()));
         self.edit_environment(Some(name))?;
         Ok(format!("Added {name}. Fill in its variables, then Ctrl-S"))
+    }
+
+    /// `:envcolor <colour>`: the selected environment's colour (`none` clears it).
+    pub(super) fn set_env_color(&mut self, color: Option<&str>) -> Result<String> {
+        let name = self.environment.clone().ok_or_else(|| anyhow!("pick an environment first"))?;
+        let color = match color.map(str::trim) {
+            None | Some("" | "none") => None,
+            Some(c) if ENV_COLORS.contains(&c) => Some(c.to_string()),
+            Some(c) => bail!("no colour {c}: try {} or none", ENV_COLORS.join(", ")),
+        };
+        let mut file = self.workspace.environment(&name).map(|e| e.file.clone()).ok_or_else(|| anyhow!("no environment named {name}"))?;
+        file.color = color.clone();
+        Arc::make_mut(&mut self.workspace).save_environment(file)?;
+        Ok(match color {
+            Some(c) => format!("{name} is {c} now"),
+            None => format!("{name} has no colour now"),
+        })
+    }
+
+    /// The selected environment's colour, if it has one.
+    pub(super) fn env_color(&self) -> Option<u32> {
+        let name = self.environment.as_deref()?;
+        let color = self.workspace.environment(name)?.file.color.as_deref()?;
+        self.theme.env_color(color)
+    }
+
+    /// The colour dots in the environment window's title bar.
+    fn render_env_swatches(&self, name: &str, cx: &mut Context<Self>) -> Div {
+        let t = &self.theme;
+        let current = self.workspace.environment(name).and_then(|e| e.file.color.clone());
+        let swatch = |color: Option<&'static str>| {
+            let fill = color.and_then(|c| t.env_color(c));
+            let on = current.as_deref() == color;
+            let id = color.unwrap_or("none");
+            let env = name.to_string();
+            div()
+                .id(SharedString::from(format!("swatch-{id}")))
+                .size(px(16.))
+                .rounded_full()
+                .cursor_pointer()
+                .border_2()
+                .border_color(rgb(if on { t.fg } else { t.surface }))
+                .when_some(fill, |d, c| d.bg(rgb(c)))
+                .when(fill.is_none(), |d| d.child(Icon::X.draw(12., t.muted)).flex().items_center().justify_center())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        // The window edits `env`; the colour is for it, even if
+                        // another one is selected.
+                        let selected = this.environment.replace(env.clone());
+                        let result = this.set_env_color(color);
+                        this.environment = selected;
+                        this.report(result.map(Some));
+                        cx.notify();
+                    }),
+                )
+        };
+        div().flex().items_center().gap(px(4.)).children(ENV_COLORS.iter().map(|c| swatch(Some(c)))).child(swatch(None))
     }
 
     pub(super) fn save_env_editor(&mut self) -> Result<String> {
@@ -157,6 +216,8 @@ impl Qurir {
                     .child(div().text_color(rgb(t.fg)).child(editor.name.clone()))
                     .when(dirty, |d| d.child(div().size(px(7.)).rounded_full().bg(rgb(t.warning))))
                     .child(div().flex_1())
+                    .child(self.render_env_swatches(&editor.name, cx))
+                    .child(div().w(px(6.)))
                     .child(self.icon_button(Icon::X, "Close  Esc", cx, |this, _, _, _| this.try_close_env_editor())),
             )
             .child(div().h(px(self.line_height() * lines + 12.)).flex().flex_col().bg(rgb(t.bg)).child(self.render_text_area(

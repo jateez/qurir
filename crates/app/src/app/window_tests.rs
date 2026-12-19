@@ -1206,3 +1206,58 @@ fn help_settings_themes_and_command_suggestions() {
     cx.simulate_keystrokes("escape");
     view.read_with(cx, |q, _| assert!(q.command.is_none() && q.command_hints.is_empty()));
 }
+
+#[test]
+fn tabs_can_all_close_and_new_tab_always_opens_one() {
+    let (_root, view, cx) = plain_window("tabs-empty");
+    let count = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |q, _| q.tabs.len());
+    let start = count(cx);
+    // Ctrl-T on an untouched blank tab still opens another.
+    cx.simulate_keystrokes("ctrl-t");
+    cx.simulate_keystrokes("ctrl-t");
+    assert_eq!(count(cx), start + 2);
+    // Every tab can close, leaving none.
+    for _ in 0..start + 2 {
+        cx.simulate_keystrokes("ctrl-w");
+    }
+    view.read_with(cx, |q, _| assert!(q.tabs.is_empty() && q.current.is_none()));
+    cx.run_until_parked();
+    // Typing goes nowhere, sending says why; Ctrl-T brings a tab back.
+    cx.simulate_input("abc");
+    cx.simulate_keystrokes("ctrl-enter");
+    view.read_with(cx, |q, _| assert!(q.tabs.is_empty() && q.sending.is_none()));
+    cx.simulate_keystrokes("ctrl-shift-t");
+    assert_eq!(count(cx), 1, "reopened");
+    cx.simulate_keystrokes("ctrl-w");
+    cx.simulate_keystrokes("ctrl-t");
+    view.read_with(cx, |q, _| assert_eq!((q.tabs.len(), q.pane), (1, Pane::Url)));
+}
+
+#[test]
+fn environments_have_colours_and_panes_resize() {
+    let (_root, view, cx) = plain_window("env-colour");
+    run(&view, cx, "env new prod");
+    cx.simulate_keystrokes("escape");
+    run(&view, cx, "envcolor red");
+    view.read_with(cx, |q, _| {
+        assert_eq!(q.workspace.environment("prod").and_then(|e| e.file.color.clone()).as_deref(), Some("red"));
+        assert_eq!(q.env_color(), Some(q.theme.error));
+    });
+    // Kept on disk.
+    view.update(cx, |q, _| {
+        let back = Workspace::load(&q.workspace.root).unwrap();
+        assert_eq!(back.environment("prod").and_then(|e| e.file.color.clone()).as_deref(), Some("red"));
+    });
+    run(&view, cx, "envcolor none");
+    view.read_with(cx, |q, _| assert_eq!(q.env_color(), None));
+
+    // Dragged sizes are kept with the session.
+    view.update(cx, |q, _| {
+        q.sidebar_width = 333.;
+        q.request_share = 0.35;
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| view.update(cx, |q, _| q.save_session(window)));
+    let session = crate::session::Session::load();
+    assert_eq!((session.sidebar_width, session.request_share), (333., 0.35));
+}

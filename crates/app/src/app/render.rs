@@ -212,10 +212,11 @@ impl Qurir {
         }
 
         let empty = self.workspace.requests.is_empty();
-        let search_hint = if self.settings.vim { "Search  ␣ff" } else { "Search  Ctrl-P" };
+        let search_hint = if self.settings.vim { "Search  Space ff" } else { "Search  Ctrl-P" };
         div()
-            .w(px(SIDEBAR_WIDTH))
+            .w(px(self.sidebar_width))
             .flex_shrink_0()
+            .relative()
             .h_full()
             .flex()
             .flex_col()
@@ -231,17 +232,21 @@ impl Qurir {
             )
             .child(
                 div()
+                    // As tall as the tab strip beside it, so their lines meet.
+                    .h(px(tabs::TAB_STRIP_HEIGHT))
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .px(px(8.))
-                    .py(px(6.))
+                    .gap(px(4.))
+                    .px(px(6.))
+                    .border_b_1()
+                    .border_color(rgb(t.border))
                     // Looks like a search box; opens the fuzzy finder.
                     .child(
                         div()
                             .flex_1()
                             .px(px(8.))
-                            .py(px(2.))
+                            .py(px(1.))
                             .rounded(px(4.))
                             .border_1()
                             .border_color(rgb(t.border))
@@ -284,9 +289,7 @@ impl Qurir {
                         .child(self.labeled(Icon::Import, "Import from Postman…", toolbar::Style::Plain, cx, |this, _, _, cx| {
                             this.browse(dialogs::Browse::Import, cx)
                         }))
-                        .child(self.labeled(Icon::Terminal, "New request from curl", toolbar::Style::Plain, cx, |this, _, window, cx| {
-                            this.run_command("curl new", window, cx)
-                        })),
+                        .child(div().pt(px(2.)).child("Or paste a curl command into the URL bar.")),
                 )
             })
             .child(
@@ -583,6 +586,43 @@ impl Qurir {
             .child(format!("{name}{hint}"))
     }
 
+    /// Every tab closed: what you can do from here.
+    fn render_no_tabs(&self, cx: &mut Context<Self>) -> Div {
+        let t = &self.theme;
+        let find_key = if self.settings.vim { "Space ff" } else { "Ctrl-P" };
+        let row = |button: Div, keys: &str| {
+            div().flex().items_center().gap(px(12.)).child(button.w(px(220.))).child(div().text_color(rgb(t.muted)).child(keys.to_string()))
+        };
+        div()
+            .flex_1()
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(10.))
+            .child(div().pb(px(6.)).text_color(rgb(t.muted)).child("No open requests"))
+            .child(row(
+                self.labeled(Icon::Plus, "New request", toolbar::Style::Plain, cx, |this, _, _, _| {
+                    this.open_in_tab(None);
+                    this.move_pane(Pane::Url);
+                }),
+                "Ctrl-T",
+            ))
+            .child(row(
+                self.labeled(Icon::Search, "Find a request", toolbar::Style::Plain, cx, |this, _, _, _| {
+                    this.open_picker(PickerKind::Request)
+                }),
+                find_key,
+            ))
+            .when(!self.closed_tabs.is_empty(), |d| {
+                d.child(row(
+                    self.labeled(Icon::Import, "Reopen the last tab", toolbar::Style::Plain, cx, |this, _, _, _| this.reopen_tab()),
+                    "Ctrl-Shift-T",
+                ))
+            })
+    }
+
     /// What to press, shown in the empty response pane until the first send.
     fn render_hints(&self) -> Div {
         const PLAIN: &[(&str, &str)] = &[
@@ -596,13 +636,13 @@ impl Qurir {
         ];
         const HINTS: &[(&str, &str)] = &[
             ("Ctrl-Enter", "send"),
-            ("␣ff", "find a request"),
-            ("␣fa", "search all workspaces"),
-            ("␣fe", "switch environment"),
+            ("Space ff", "find a request"),
+            ("Space fa", "search all workspaces"),
+            ("Space fe", "switch environment"),
             ("Ctrl-h/j/k/l", "move between panes"),
             ("Tab", "next tab"),
             (":", "commands  (Tab completes)"),
-            ("␣,", "settings"),
+            ("Space ,", "settings"),
             (":help", "everything else"),
         ];
         let t = &self.theme;
@@ -734,7 +774,7 @@ impl Qurir {
                 .map(|(k, label)| format!("{} {label}", &k[keys.len()..]))
                 .collect::<Vec<_>>()
                 .join("   ");
-            div().text_color(rgb(t.fg)).child(format!("␣{keys}   {hints}"))
+            div().text_color(rgb(t.fg)).child(format!("Space {keys}   {hints}"))
         } else if let Some(e) = editor.filter(|e| matches!(e.mode(), Mode::Search { .. })) {
             let prefix = if e.mode() == (Mode::Search { forward: true }) { "/" } else { "?" };
             div().text_color(rgb(t.fg)).child(format!("{prefix}{}", e.search_input()))
@@ -858,20 +898,24 @@ impl Render for Qurir {
             .floor()
             .max(1.) as usize;
         let width = f32::from(window.viewport_size().width);
-        let right = width - if self.sidebar_open { SIDEBAR_WIDTH } else { 0. };
-        let half = right / 2. - 18.;
+        let right = width - if self.sidebar_open { self.sidebar_width } else { 0. };
+        let request_width = right * self.request_share - 18.;
+        let response_width = right * (1. - self.request_share) - 18.;
         let font_size = self.settings.editor_font_size;
-        for p in [&mut self.body, &mut self.headers, &mut self.params, &mut self.response, &mut self.response_headers] {
-            p.fit(half, pane_lines, font_size);
+        for p in [&mut self.body, &mut self.headers, &mut self.params] {
+            p.fit(request_width, pane_lines, font_size);
+        }
+        for p in [&mut self.response, &mut self.response_headers] {
+            p.fit(response_width, pane_lines, font_size);
         }
         // The auth fields sit under the type row.
-        self.auth.fit(half, pane_lines.saturating_sub(2).max(1), font_size);
+        self.auth.fit(request_width, pane_lines.saturating_sub(2).max(1), font_size);
         // Method, title, Send and Save take the rest of the bar.
         self.url.fit(right - 470., 1, font_size);
         let sidebar_rows = ((height - toolbar::TOP_BAR_HEIGHT - 26. - 44.) / (self.settings.ui_font_size * 1.5)).floor().max(1.) as usize;
 
         let t = self.theme.clone();
-        let sidebar = self.sidebar_open.then(|| self.render_sidebar(sidebar_rows, cx));
+        let sidebar = self.sidebar_open.then(|| self.render_sidebar(sidebar_rows, cx).child(self.sidebar_grip(cx)));
 
         let request_area = match self.request_tab {
             RequestTab::Body => self.render_text_area(Pane::Request, &self.body, cx),
@@ -925,44 +969,51 @@ impl Render for Qurir {
             }))
             .child(self.render_top_bar(cx))
             .child(
-                div().flex_1().min_h(px(0.)).flex().children(sidebar).child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .flex()
-                        .flex_col()
-                        .child(self.render_tab_strip(cx))
-                        .child(self.render_request_bar(cx))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_h(px(0.))
-                                .flex()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .flex()
-                                        .flex_col()
-                                        .border_r_1()
-                                        .border_color(rgb(t.border))
-                                        .child(self.render_tabs(Pane::Request, &request_labels, request_tab, Some(request_right), cx))
-                                        .child(request_area),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .flex()
-                                        .flex_col()
-                                        .child({
-                                            let actions = self.render_response_actions(status, cx);
-                                            self.render_tabs(Pane::Response, &["Response", "Headers"], response_tab, Some(actions), cx)
-                                        })
-                                        .child(response_area),
-                                ),
-                        ),
-                ),
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .on_drag_move(cx.listener(|this, event, _, cx| this.on_sidebar_drag(event, cx)))
+                    .children(sidebar)
+                    .child(div().flex_1().min_w(px(0.)).flex().flex_col().child(self.render_tab_strip(cx)).child(
+                        if self.tabs.is_empty() {
+                            self.render_no_tabs(cx)
+                        } else {
+                            div().flex_1().min_h(px(0.)).flex().flex_col().child(self.render_request_bar(cx)).child(
+                                div()
+                                    .flex_1()
+                                    .min_h(px(0.))
+                                    .flex()
+                                    .on_drag_move(cx.listener(|this, event, _, cx| this.on_split_drag(event, cx)))
+                                    .child(
+                                        div()
+                                            .w(relative(self.request_share))
+                                            .flex_shrink_0()
+                                            .min_w(px(0.))
+                                            .relative()
+                                            .flex()
+                                            .flex_col()
+                                            .border_r_1()
+                                            .border_color(rgb(t.border))
+                                            .child(self.render_tabs(Pane::Request, &request_labels, request_tab, Some(request_right), cx))
+                                            .child(request_area)
+                                            .child(self.split_grip(cx)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .flex()
+                                            .flex_col()
+                                            .child({
+                                                let actions = self.render_response_actions(status, cx);
+                                                self.render_tabs(Pane::Response, &["Response", "Headers"], response_tab, Some(actions), cx)
+                                            })
+                                            .child(response_area),
+                                    ),
+                            )
+                        },
+                    )),
             )
             .child(self.render_status())
             .children(self.render_settings(height, cx))

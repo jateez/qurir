@@ -139,6 +139,19 @@ impl Theme {
         }
     }
 
+    /// An environment's colour (see `ENV_COLORS`) in this theme.
+    pub fn env_color(&self, name: &str) -> Option<u32> {
+        Some(match name {
+            "red" => self.error,
+            "orange" => self.search_match,
+            "yellow" => self.warning,
+            "green" => self.success,
+            "blue" => self.syntax.key,
+            "purple" => self.syntax.literal,
+            _ => return None,
+        })
+    }
+
     pub fn status_color(&self, status: u16) -> u32 {
         match status {
             200..=299 => self.success,

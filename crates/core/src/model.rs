@@ -288,11 +288,18 @@ pub struct EnvironmentFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vector: Option<Value>,
     pub name: String,
+    /// A name from [`ENV_COLORS`], to tell environments apart at a glance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     #[serde(default)]
     pub variables: Vec<EnvVar>,
     #[serde(flatten)]
     pub extra: Extra,
 }
+
+/// The colours an environment can have. Names, not values: each theme
+/// draws them in its own red, green...
+pub const ENV_COLORS: &[&str] = &["red", "orange", "yellow", "green", "blue", "purple"];
 
 /// One step of a chain.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

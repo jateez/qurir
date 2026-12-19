@@ -147,7 +147,7 @@ impl Qurir {
             .map(|(title, keys)| group(title, keys.iter().map(|(k, w)| key_row(k.to_string(), w.to_string())).collect()))
             .collect();
         if self.settings.vim {
-            groups.push(group("Space leader (vim)", LEADER.iter().map(|(k, w)| key_row(format!("␣{k}"), w.to_string())).collect()));
+            groups.push(group("Space leader (vim)", LEADER.iter().map(|(k, w)| key_row(format!("Space {k}"), w.to_string())).collect()));
         }
         let commands = super::commands::COMMANDS.iter().map(|(name, what)| {
             div()

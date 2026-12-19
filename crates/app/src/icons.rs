@@ -55,6 +55,7 @@ icons! {
     Layers => "layers",
     Monitor => "monitor",
     Moon => "moon",
+    Palette => "palette",
     Pencil => "pencil",
     Plus => "plus",
     Replace => "replace",

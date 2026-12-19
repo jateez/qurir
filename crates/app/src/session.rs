@@ -27,6 +27,9 @@ pub struct Session {
     /// `body` or `headers`.
     pub response_tab: String,
     pub sidebar_open: Option<bool>,
+    /// Pane sizes, as dragged (0 when never changed).
+    pub sidebar_width: f32,
+    pub request_share: f32,
     /// Window size in logical pixels (0 when unknown).
     pub width: f32,
     pub height: f32,

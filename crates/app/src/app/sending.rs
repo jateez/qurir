@@ -155,7 +155,7 @@ impl Qurir {
                 ..Default::default()
             };
             Arc::make_mut(&mut self.workspace).save_request(&id, file)?;
-            self.open_request(Some(id.clone()));
+            self.open_in_tab(Some(id.clone()));
             self.move_pane(Pane::Url);
             match &sample {
                 Some(_) => format!("Made {id} from curl, with the pasted response as a sample"),
