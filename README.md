@@ -189,3 +189,7 @@ Icons are from [Lucide](https://lucide.dev) (ISC, with some icons under MIT from
 Feather); the licence is in `crates/app/assets/icons/LICENSE`. The app icon is
 `crates/app/assets/brand/qurir.svg`; after changing it, run
 `cargo run -p qurir --example make_icon` to redraw the PNGs and `qurir.ico`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
