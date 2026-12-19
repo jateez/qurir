@@ -7,6 +7,7 @@ use super::*;
 /// aren't offered.
 pub(super) const COMMANDS: &[(&str, &str)] = &[
     ("body", "body type: json, text, xml, html, form, multipart, none"),
+    ("browse", "pick with a Windows dialog:  :browse open|import|export|saveas"),
     ("cancel", "stop the request or chain in flight"),
     ("chain", "run a chain"),
     ("curl", "copy as curl;  :curl paste  fills this request;  :curl new  makes a new one"),
@@ -60,12 +61,14 @@ pub(super) const PALETTE: &[(&str, &str, &str)] = &[
     ("Set body type…", "", "body "),
     ("Switch environment", "Ctrl-E", "env"),
     ("Switch workspace", "", "open"),
-    ("Open a workspace folder…", "", "open "),
+    ("Open a folder…", "", "browse open"),
+    ("Open a folder by path…", "", "open "),
     ("Search all workspaces", "", "searchall"),
     ("Run a chain", "", "chain"),
-    ("Import from Postman…", "", "import "),
+    ("Import from Postman…", "", "browse import"),
     ("Export to Postman", "", "export"),
-    ("Export to Postman, into a folder…", "", "export "),
+    ("Export to Postman, into a folder…", "", "browse export"),
+    ("Save the response to a file…", "", "browse saveas"),
     ("Save response as sample", "", "sample"),
     ("Save response to a file…", "", "saveas "),
     ("Show samples", "", "samples"),
@@ -103,6 +106,7 @@ impl Qurir {
             "settings" => all(vec!["file".into()]),
             "curl" => all(vec!["paste".into(), "new".into()]),
             "vim" => all(vec!["on".into(), "off".into()]),
+            "browse" => all(vec!["open".into(), "import".into(), "export".into(), "saveas".into()]),
             "method" => all(crate::form::METHODS.iter().map(|m| m.to_string()).collect()),
             "export" => all(paths::complete(arg, &self.path_style)),
             "delete" | "rename" | "duplicate" if !arg.contains(' ') => all(self.workspace.requests.iter().map(|r| r.id.clone()).collect()),
@@ -383,6 +387,13 @@ impl Qurir {
                 }
             },
             "wsl" => self.set_wsl(arg).map(Some),
+            "browse" => match arg.and_then(dialogs::Browse::parse) {
+                Some(what) => {
+                    self.browse(what, cx);
+                    Ok(None)
+                }
+                None => Err(anyhow!("usage: :browse open|import|export|saveas")),
+            },
             "searchall" | "samples" | "history" | "variables" => {
                 self.open_picker(match name {
                     "searchall" => PickerKind::AnyRequest,
@@ -395,6 +406,11 @@ impl Qurir {
             "help" | "h" => Ok(Some(if self.settings.vim { VIM_HELP } else { HELP }.into())),
             _ => Err(anyhow!("unknown command :{name}. Try :help")),
         };
+        self.report(result);
+    }
+
+    /// Show a command's outcome in the status bar.
+    pub(super) fn report(&mut self, result: Result<Option<String>>) {
         match result {
             Ok(Some(msg)) => self.info(msg),
             Ok(None) => {}
@@ -563,7 +579,7 @@ impl Qurir {
         let path = paths::resolve(path, &self.path_style);
         let text = std::fs::read_to_string(&path).with_context(|| format!("can't read {}", path.display()))?;
         if self.workspace.root.as_os_str().is_empty() {
-            bail!("open a workspace folder first: :open <folder>");
+            bail!("open a folder first (top left, or Ctrl-O), then import");
         }
         let root = self.workspace.root.clone();
         let json: serde_json::Value = serde_json::from_str(&text).context("not a Postman JSON file")?;

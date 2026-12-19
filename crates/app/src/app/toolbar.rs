@@ -4,6 +4,7 @@
 //! never disagree.
 
 use super::*;
+use gpui::{ElementId, Stateful};
 
 /// What a button looks like.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -18,26 +19,42 @@ pub(super) enum Style {
 
 pub(super) const TOP_BAR_HEIGHT: f32 = 32.;
 
+/// The little label that appears when you hover an icon.
+struct Tip {
+    text: SharedString,
+    font: SharedString,
+    fg: u32,
+    bg: u32,
+    border: u32,
+}
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .font_family(self.font.clone())
+            .text_size(px(12.))
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(px(4.))
+            .bg(rgb(self.bg))
+            .border_1()
+            .border_color(rgb(self.border))
+            .text_color(rgb(self.fg))
+            .child(self.text.clone())
+    }
+}
+
 impl Qurir {
-    /// A button that runs `on_click`. Mouse down (not up) so it feels as
-    /// quick as a key.
-    pub(super) fn button(
+    /// A clickable box. Mouse down (not up) so it feels as quick as a key.
+    fn clickable(
         &self,
-        label: impl Into<SharedString>,
         style: Style,
         cx: &mut Context<Self>,
         on_click: impl Fn(&mut Self, &MouseDownEvent, &mut Window, &mut Context<Self>) + 'static,
     ) -> Div {
         let t = &self.theme;
-        let base = div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .px(px(8.))
-            .py(px(2.))
-            .rounded(px(4.))
-            .cursor_pointer()
-            .on_mouse_down(
+        let base =
+            div().flex().flex_shrink_0().items_center().gap(px(6.)).px(px(8.)).py(px(3.)).rounded(px(4.)).cursor_pointer().on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
@@ -45,8 +62,7 @@ impl Qurir {
                     on_click(this, event, window, cx);
                     cx.notify();
                 }),
-            )
-            .child(label.into());
+            );
         match style {
             Style::Primary => base.bg(rgb(t.accent)).text_color(rgb(t.bg)).hover(|d| d.opacity(0.85)),
             Style::Plain => {
@@ -56,40 +72,101 @@ impl Qurir {
         }
     }
 
-    /// Workspace and environment on the left; palette, theme and settings
+    fn icon_color(&self, style: Style) -> u32 {
+        match style {
+            Style::Primary => self.theme.bg,
+            Style::Plain => self.theme.fg,
+            Style::Flat => self.theme.muted,
+        }
+    }
+
+    /// An icon, then a label.
+    pub(super) fn labeled(
+        &self,
+        icon: Icon,
+        label: impl Into<SharedString>,
+        style: Style,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &MouseDownEvent, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Div {
+        let size = self.settings.ui_font_size;
+        self.clickable(style, cx, on_click).child(icon.draw(size, self.icon_color(style))).child(label.into())
+    }
+
+    /// Just an icon; hovering shows what it does (and its key).
+    pub(super) fn icon_button(
+        &self,
+        icon: Icon,
+        tip: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &MouseDownEvent, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        self.icon_button_colored(icon, tip, self.theme.muted, cx, on_click)
+    }
+
+    pub(super) fn icon_button_colored(
+        &self,
+        icon: Icon,
+        tip: impl Into<SharedString>,
+        color: u32,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &MouseDownEvent, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let tip: SharedString = tip.into();
+        let t = &self.theme;
+        let (font, fg, bg, border) = (self.ui_font.clone(), t.fg, t.surface, t.border);
+        let size = self.settings.ui_font_size + 2.;
+        self.clickable(Style::Flat, cx, on_click)
+            .px(px(5.))
+            .child(icon.draw(size, color))
+            .id(ElementId::Name(tip.clone()))
+            .tooltip(move |_, cx| cx.new(|_| Tip { text: tip.clone(), font: font.clone(), fg, bg, border }).into())
+    }
+
+    /// Workspace and environment on the left; commands, theme and settings
     /// on the right.
     pub(super) fn render_top_bar(&self, cx: &mut Context<Self>) -> Div {
         let t = &self.theme;
+        let size = self.settings.ui_font_size;
         let workspace = self.workspace.name();
         let workspace = if workspace.is_empty() { "Open a folder".to_string() } else { workspace };
         let env = self.environment.clone().unwrap_or_else(|| "No environment".into());
-        let mode = match self.settings.theme_mode {
-            ThemeMode::Dark => "Theme: dark",
-            ThemeMode::Light => "Theme: light",
-            ThemeMode::System => "Theme: Windows",
+        let (mode_icon, mode_tip) = match self.settings.theme_mode {
+            ThemeMode::Dark => (Icon::Moon, "Dark theme: click for the Windows setting"),
+            ThemeMode::Light => (Icon::Sun, "Light theme: click for dark"),
+            ThemeMode::System => (Icon::Monitor, "Following Windows: click for light"),
         };
+        let settings_tip = if self.settings.vim { "Settings  ␣," } else { "Settings  Ctrl-," };
         div()
             .h(px(TOP_BAR_HEIGHT))
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(4.))
             .px(px(8.))
             .bg(rgb(t.panel))
             .border_b_1()
             .border_color(rgb(t.border))
             .child(
-                self.button(format!("{workspace}  ▾"), Style::Flat, cx, |this, _, _, _| this.open_picker(PickerKind::Workspace))
-                    .text_color(rgb(t.fg)),
+                self.clickable(Style::Flat, cx, |this, event, _, _| {
+                    let at = gpui::point(event.position.x, event.position.y + px(14.));
+                    this.open_workspace_menu(at);
+                })
+                .text_color(rgb(t.fg))
+                .child(Icon::Folder.draw(size, t.accent))
+                .child(workspace)
+                .child(Icon::ChevronDown.draw(size - 2., t.muted)),
             )
-            .child(div().text_color(rgb(t.border)).child("/"))
             .child(
-                self.button(format!("{env}  ▾"), Style::Flat, cx, |this, _, _, _| this.open_picker(PickerKind::Environment))
-                    .text_color(rgb(t.syntax.variable)),
+                self.clickable(Style::Flat, cx, |this, _, _, _| this.open_picker(PickerKind::Environment))
+                    .text_color(rgb(t.syntax.variable))
+                    .child(Icon::Layers.draw(size, t.syntax.variable))
+                    .child(env)
+                    .child(Icon::ChevronDown.draw(size - 2., t.muted)),
             )
             .child(div().flex_1())
-            .child(self.button("Commands", Style::Flat, cx, |this, _, _, _| this.open_palette()))
-            .child(self.button(mode, Style::Flat, cx, |this, _, window, _| {
+            .child(self.icon_button(Icon::Command, "All commands  Ctrl-Shift-P", cx, |this, _, _, _| this.open_palette()))
+            .child(self.icon_button(mode_icon, mode_tip, cx, |this, _, window, _| {
                 // System → Light → Dark → System.
                 this.settings.theme_mode = match this.settings.theme_mode {
                     ThemeMode::System => ThemeMode::Light,
@@ -99,12 +176,13 @@ impl Qurir {
                 this.apply_theme(window.appearance());
                 this.save_settings();
             }))
-            .child(self.button("Settings", Style::Flat, cx, |this, _, _, _| this.settings_row = Some(0)))
+            .child(self.icon_button(Icon::Settings, settings_tip, cx, |this, _, _, _| this.settings_row = Some(0)))
     }
 
     /// `[POST ▾]  url…  [Send] [Save]`.
     pub(super) fn render_request_bar(&self, cx: &mut Context<Self>) -> Div {
         let t = &self.theme;
+        let size = self.settings.ui_font_size;
         let line_height = self.line_height();
         let url_focused = self.pane == Pane::Url;
         let dirty = self.is_dirty();
@@ -113,13 +191,23 @@ impl Qurir {
         let title = self.current.clone().unwrap_or_else(|| "unsaved".into());
 
         let send = if sending {
-            self.button("Cancel", Style::Plain, cx, |this, _, _, _| {
+            self.labeled(Icon::X, "Cancel", Style::Plain, cx, |this, _, _, _| {
                 this.cancel_send();
                 this.cancel_chain();
             })
         } else {
-            self.button("Send", Style::Primary, cx, |this, _, _, cx| this.send(cx))
+            self.labeled(Icon::Send, "Send", Style::Primary, cx, |this, _, _, cx| this.send(cx))
         };
+        let save = self
+            .icon_button_colored(
+                Icon::Save,
+                if dirty { "Save changes  Ctrl-S" } else { "Saved  (Ctrl-S)" },
+                if dirty { t.warning } else { t.muted },
+                cx,
+                |this, _, window, cx| this.run_command("w", window, cx),
+            )
+            .relative()
+            .when(dirty, |d| d.child(div().absolute().top(px(2.)).right(px(2.)).size(px(6.)).rounded_full().bg(rgb(t.warning))));
         div()
             .flex()
             .flex_shrink_0()
@@ -130,13 +218,15 @@ impl Qurir {
             .border_b_1()
             .border_color(rgb(t.border))
             .child(
-                self.button(format!("{method} ▾"), Style::Plain, cx, |this, event, _, _| {
+                self.clickable(Style::Plain, cx, |this, event, _, _| {
                     let at = gpui::point(event.position.x, event.position.y + px(14.));
                     this.open_method_menu(at);
                 })
                 .min_w(px(84.))
                 .justify_between()
-                .text_color(rgb(t.method_color(&method))),
+                .text_color(rgb(t.method_color(&method)))
+                .child(method.clone())
+                .child(Icon::ChevronDown.draw(size - 2., t.muted)),
             )
             .child({
                 let empty = self.url.editor.buffer.line_count() == 1 && self.url.editor.buffer.line(0).is_empty();
@@ -168,19 +258,15 @@ impl Qurir {
             })
             .child(div().max_w(px(180.)).truncate().text_color(rgb(t.muted)).child(title))
             .child(send)
-            .child(
-                self.button(if dirty { "Save ●" } else { "Save" }, Style::Plain, cx, |this, _, window, cx| {
-                    this.run_command("w", window, cx)
-                })
-                .when(dirty, |d| d.text_color(rgb(t.warning))),
-            )
+            .child(save)
     }
 
-    /// Right of the response tabs: the status, then copy / curl / sample /
-    /// save / wrap.
+    /// Right of the response tabs: the status, then copy / sample / save /
+    /// curl / wrap.
     pub(super) fn render_response_actions(&self, status: Div, cx: &mut Context<Self>) -> Div {
         let has_response =
             self.last.is_some() || self.response.editor.buffer.line_count() > 1 || !self.response.editor.buffer.line(0).is_empty();
+        let wrap_color = if self.settings.wrap { self.theme.accent } else { self.theme.muted };
         div()
             .flex()
             .items_center()
@@ -188,16 +274,26 @@ impl Qurir {
             .min_w(px(0.))
             .child(div().min_w(px(0.)).truncate().pr(px(6.)).child(status))
             .when(has_response, |d| {
-                d.child(self.button("Copy", Style::Flat, cx, |this, _, _, cx| {
+                d.child(self.icon_button(Icon::Copy, "Copy the response", cx, |this, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(this.response.text()));
                     this.info("Copied the response");
                 }))
-                .child(self.button("Sample", Style::Flat, cx, |this, _, window, cx| this.run_command("sample", window, cx)))
-                .child(self.button("Save as…", Style::Flat, cx, |this, _, _, _| this.open_command_line("saveas ")))
+                .child(
+                    self.icon_button(Icon::Bookmark, "Keep as a sample", cx, |this, _, window, cx| this.run_command("sample", window, cx)),
+                )
+                .child(
+                    self.icon_button(Icon::Download, "Save to a file…", cx, |this, _, _, cx| {
+                        this.browse(dialogs::Browse::SaveResponse, cx)
+                    }),
+                )
             })
-            .child(self.button("curl", Style::Flat, cx, |this, _, _, cx| this.copy_curl(cx)))
-            .child(self.button(if self.settings.wrap { "Wrap ✓" } else { "Wrap" }, Style::Flat, cx, |this, _, window, cx| {
-                this.run_command("wrap", window, cx)
-            }))
+            .child(self.icon_button(Icon::Terminal, "Copy as curl", cx, |this, _, _, cx| this.copy_curl(cx)))
+            .child(self.icon_button_colored(
+                Icon::Wrap,
+                if self.settings.wrap { "Wrapping long lines: click to stop" } else { "Wrap long lines" },
+                wrap_color,
+                cx,
+                |this, _, window, cx| this.run_command("wrap", window, cx),
+            ))
     }
 }

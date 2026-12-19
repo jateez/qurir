@@ -4431,11 +4431,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dirs",
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "log",
  "qurir-core",
  "qurir-vim",
+ "resvg",
  "serde",
  "serde_json",
  "tempfile",

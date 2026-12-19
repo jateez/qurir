@@ -9,6 +9,8 @@ pub(super) enum MenuAction {
     Run(String),
     /// Open the command line with this typed, for a name or a path.
     Prompt(String),
+    /// A Windows file or folder dialog.
+    Browse(dialogs::Browse),
     Cut(Pane),
     Copy(Pane),
     Paste(Pane),
@@ -19,6 +21,7 @@ pub(super) enum MenuAction {
 }
 
 pub(super) struct MenuItem {
+    pub icon: Option<Icon>,
     pub label: String,
     /// Shown dimmed on the right: a shortcut.
     pub hint: &'static str,
@@ -29,7 +32,11 @@ pub(super) struct MenuItem {
 
 impl MenuItem {
     fn new(label: impl Into<String>, action: MenuAction) -> Self {
-        Self { label: label.into(), hint: "", action, danger: false }
+        Self { icon: None, label: label.into(), hint: "", action, danger: false }
+    }
+    fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
     }
     fn hint(mut self, hint: &'static str) -> Self {
         self.hint = hint;
@@ -49,7 +56,7 @@ pub(super) struct PopupMenu {
     pub selected: usize,
 }
 
-const MENU_WIDTH: f32 = 240.;
+const MENU_WIDTH: f32 = 260.;
 
 impl Qurir {
     fn open_menu(&mut self, at: gpui::Point<gpui::Pixels>, title: Option<String>, items: Vec<MenuItem>) {
@@ -69,12 +76,25 @@ impl Qurir {
     /// The sidebar's `+`.
     pub(super) fn open_new_menu(&mut self, at: gpui::Point<gpui::Pixels>) {
         let items = vec![
-            MenuItem::new("New request…", MenuAction::Prompt("new ".into())),
-            MenuItem::new("New request from curl", MenuAction::Run("curl new".into())),
-            MenuItem::new("Import from Postman…", MenuAction::Prompt("import ".into())),
-            MenuItem::new("Export to Postman", MenuAction::Run("export".into())),
-            MenuItem::new("Open another folder…", MenuAction::Prompt("open ".into())),
+            MenuItem::new("New request…", MenuAction::Prompt("new ".into())).icon(Icon::FilePlus),
+            MenuItem::new("New request from curl", MenuAction::Run("curl new".into())).icon(Icon::Terminal),
+            MenuItem::new("Import from Postman…", MenuAction::Browse(dialogs::Browse::Import)).icon(Icon::Import),
+            MenuItem::new("Export to Postman…", MenuAction::Browse(dialogs::Browse::Export)).icon(Icon::Export),
         ];
+        self.open_menu(at, None, items);
+    }
+
+    /// The workspace name in the top bar.
+    pub(super) fn open_workspace_menu(&mut self, at: gpui::Point<gpui::Pixels>) {
+        let recent = if self.settings.vim { "␣fw" } else { "Ctrl-O" };
+        let mut items = vec![
+            MenuItem::new("Open a folder…", MenuAction::Browse(dialogs::Browse::Workspace)).icon(Icon::FolderOpen),
+            MenuItem::new("Recent workspaces…", MenuAction::Run("open".into())).icon(Icon::Folder).hint(recent),
+        ];
+        if !self.workspace.root.as_os_str().is_empty() {
+            items.push(MenuItem::new("Import from Postman…", MenuAction::Browse(dialogs::Browse::Import)).icon(Icon::Import));
+            items.push(MenuItem::new("Export to Postman…", MenuAction::Browse(dialogs::Browse::Export)).icon(Icon::Export));
+        }
         self.open_menu(at, None, items);
     }
 
@@ -85,11 +105,11 @@ impl Qurir {
             self.open_request(Some(id.clone()));
         }
         let items = vec![
-            MenuItem::new("Send", MenuAction::Run("send".into())).hint("Ctrl-Enter"),
-            MenuItem::new("Rename…", MenuAction::Prompt(format!("rename {id}"))),
-            MenuItem::new("Duplicate", MenuAction::Run("duplicate".into())),
-            MenuItem::new("Copy as curl", MenuAction::Run("curl".into())),
-            MenuItem::new("Delete…", MenuAction::ConfirmDelete(id.clone())).danger(),
+            MenuItem::new("Send", MenuAction::Run("send".into())).icon(Icon::Send).hint("Ctrl-Enter"),
+            MenuItem::new("Rename…", MenuAction::Prompt(format!("rename {id}"))).icon(Icon::Pencil),
+            MenuItem::new("Duplicate", MenuAction::Run("duplicate".into())).icon(Icon::Copy),
+            MenuItem::new("Copy as curl", MenuAction::Run("curl".into())).icon(Icon::Terminal),
+            MenuItem::new("Delete…", MenuAction::ConfirmDelete(id.clone())).icon(Icon::Trash).danger(),
         ];
         self.open_menu(at, Some(id), items);
     }
@@ -100,19 +120,19 @@ impl Qurir {
         let read_only = self.text_pane_mut(pane, rt, st).is_some_and(|p| p.editor.is_read_only());
         let mut items = Vec::new();
         if !read_only {
-            items.push(MenuItem::new("Cut", MenuAction::Cut(pane)).hint("Ctrl-X"));
+            items.push(MenuItem::new("Cut", MenuAction::Cut(pane)).icon(Icon::Scissors).hint("Ctrl-X"));
         }
-        items.push(MenuItem::new("Copy", MenuAction::Copy(pane)).hint("Ctrl-C"));
+        items.push(MenuItem::new("Copy", MenuAction::Copy(pane)).icon(Icon::Copy).hint("Ctrl-C"));
         if !read_only {
-            items.push(MenuItem::new("Paste", MenuAction::Paste(pane)).hint("Ctrl-V"));
+            items.push(MenuItem::new("Paste", MenuAction::Paste(pane)).icon(Icon::Clipboard).hint("Ctrl-V"));
         }
-        items.push(MenuItem::new("Select all", MenuAction::SelectAll(pane)).hint("Ctrl-A"));
+        items.push(MenuItem::new("Select all", MenuAction::SelectAll(pane)).icon(Icon::SelectAll).hint("Ctrl-A"));
         if pane == Pane::Url {
-            items.push(MenuItem::new("Fill from curl on the clipboard", MenuAction::Run("curl paste".into())));
+            items.push(MenuItem::new("Fill from curl on the clipboard", MenuAction::Run("curl paste".into())).icon(Icon::Terminal));
         }
         if pane == Pane::Response {
-            items.push(MenuItem::new("Save as sample", MenuAction::Run("sample".into())));
-            items.push(MenuItem::new("Save to file…", MenuAction::Prompt("saveas ".into())));
+            items.push(MenuItem::new("Keep as a sample", MenuAction::Run("sample".into())).icon(Icon::Bookmark));
+            items.push(MenuItem::new("Save to a file…", MenuAction::Browse(dialogs::Browse::SaveResponse)).icon(Icon::Download));
         }
         self.open_menu(at, None, items);
     }
@@ -120,8 +140,8 @@ impl Qurir {
     /// Asked before a request's file is deleted.
     pub(super) fn confirm_delete(&mut self, id: String, at: gpui::Point<gpui::Pixels>) {
         let items = vec![
-            MenuItem::new(format!("Delete {id}"), MenuAction::Run(format!("delete {id}"))).danger(),
-            MenuItem::new("Cancel", MenuAction::Close),
+            MenuItem::new(format!("Delete {id}"), MenuAction::Run(format!("delete {id}"))).icon(Icon::Trash).danger(),
+            MenuItem::new("Cancel", MenuAction::Close).icon(Icon::X),
         ];
         self.open_menu(at, Some("Delete this request's file?".into()), items);
         if let Some(menu) = &mut self.menu {
@@ -154,6 +174,7 @@ impl Qurir {
         match item.action {
             MenuAction::Run(command) => self.run_command(&command, window, cx),
             MenuAction::Prompt(text) => self.open_command_line(text),
+            MenuAction::Browse(what) => self.browse(what, cx),
             MenuAction::ConfirmDelete(id) => self.confirm_delete(id, at),
             MenuAction::Close => {}
             MenuAction::Cut(pane) | MenuAction::Copy(pane) | MenuAction::Paste(pane) | MenuAction::SelectAll(pane) => {
@@ -184,8 +205,16 @@ impl Qurir {
         let x = f32::from(menu.at.x).min(f32::from(window_size.width) - MENU_WIDTH - 8.).max(4.);
         let y = f32::from(menu.at.y).min(f32::from(window_size.height) - height - 8.).max(4.);
 
+        let icon_size = self.settings.ui_font_size;
         let rows = menu.items.iter().enumerate().map(|(i, item)| {
             let on = i == menu.selected;
+            let color = if item.danger {
+                t.error
+            } else if on {
+                t.fg
+            } else {
+                t.muted
+            };
             div()
                 .flex()
                 .items_center()
@@ -219,6 +248,8 @@ impl Qurir {
                         cx.notify();
                     }),
                 )
+                .gap(px(8.))
+                .child(div().w(px(icon_size)).flex_none().children(item.icon.map(|i| i.draw(icon_size, color))))
                 .child(div().flex_1().truncate().child(item.label.clone()))
                 .child(div().text_color(rgb(t.muted)).child(item.hint))
         });

@@ -35,6 +35,7 @@ use qurir_vim::{Clipboard, Effect, Key, KeyPress, Mode, Outcome, Pos};
 
 use crate::cmdline::{Action, Candidates, CommandLine, Target};
 use crate::form::{parse_url_line, RequestText};
+use crate::icons::Icon;
 use crate::keys::to_key_press;
 use crate::pane::{Look, TextPane};
 use crate::paths::{self, PathStyle};
@@ -845,6 +846,7 @@ fn pick_font(cx: &App, wanted: &str) -> SharedString {
 
 mod chains;
 mod commands;
+mod dialogs;
 mod input;
 mod menus;
 mod pickers;

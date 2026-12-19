@@ -52,6 +52,7 @@ impl Qurir {
         self.sidebar_top = self.sidebar_top.min(rows.len().saturating_sub(1));
 
         let t = &self.theme;
+        let icon_size = self.settings.ui_font_size;
         let focused = self.pane == Pane::Sidebar;
         let mut drawn: Vec<Div> = Vec::new();
         for row in rows.iter().skip(self.sidebar_top).take(rows_fit) {
@@ -76,7 +77,12 @@ impl Qurir {
                                 cx.notify();
                             }),
                         )
-                        .child(if self.collapsed.contains(name) { "▸" } else { "▾" })
+                        .items_center()
+                        .child(
+                            if self.collapsed.contains(name) { Icon::ChevronRight } else { Icon::ChevronDown }
+                                .draw(icon_size - 2., t.muted),
+                        )
+                        .child(Icon::Folder.draw(icon_size, t.muted))
                         .child(div().truncate().child(name.clone()))
                 }
                 &SidebarRow::Request(i) => {
@@ -167,9 +173,13 @@ impl Qurir {
                                     cx.notify();
                                 }),
                             )
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(Icon::Search.draw(icon_size - 1., t.muted))
                             .child(search_hint),
                     )
-                    .child(self.button("+", toolbar::Style::Plain, cx, |this, event, _, _| {
+                    .child(self.icon_button(Icon::Plus, "New request, import, export", cx, |this, event, _, _| {
                         let at = gpui::point(event.position.x, event.position.y + px(14.));
                         this.open_new_menu(at);
                     })),
@@ -184,13 +194,13 @@ impl Qurir {
                         .gap(px(6.))
                         .text_color(rgb(t.muted))
                         .child("No requests yet.")
-                        .child(self.button("Open a folder…", toolbar::Style::Plain, cx, |this, _, _, _| this.open_command_line("open ")))
-                        .child(
-                            self.button("Import from Postman…", toolbar::Style::Plain, cx, |this, _, _, _| {
-                                this.open_command_line("import ")
-                            }),
-                        )
-                        .child(self.button("New request from curl", toolbar::Style::Plain, cx, |this, _, window, cx| {
+                        .child(self.labeled(Icon::FolderOpen, "Open a folder…", toolbar::Style::Plain, cx, |this, _, _, cx| {
+                            this.browse(dialogs::Browse::Workspace, cx)
+                        }))
+                        .child(self.labeled(Icon::Import, "Import from Postman…", toolbar::Style::Plain, cx, |this, _, _, cx| {
+                            this.browse(dialogs::Browse::Import, cx)
+                        }))
+                        .child(self.labeled(Icon::Terminal, "New request from curl", toolbar::Style::Plain, cx, |this, _, window, cx| {
                             this.run_command("curl new", window, cx)
                         })),
                 )

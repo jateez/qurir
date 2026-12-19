@@ -20,6 +20,12 @@ gpui_platform = "0.3"
 # Headless windows and entity leak detection for the window tests.
 gpui = { version = "0.3", features = ["test-support", "leak-detection"] }
 tempfile = "3"
+# Only for examples/make_icon.rs (already in the tree through GPUI).
+resvg = "0.49"
+
+# Puts the app icon into qurir.exe.
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
 
 [lints]
 workspace = true

@@ -9,6 +9,7 @@
 mod app;
 mod cmdline;
 mod form;
+mod icons;
 mod keys;
 mod logging;
 mod pane;
@@ -35,7 +36,7 @@ fn main() {
     let style = PathStyle::native(&settings.wsl_distro, settings.wsl_home.as_deref());
     let open = std::env::args().nth(1).map(|arg| paths::resolve(&arg, &style));
 
-    gpui_platform::application().run(move |cx: &mut App| {
+    gpui_platform::application().with_assets(icons::Icons).run(move |cx: &mut App| {
         let (width, height) = session.size().unwrap_or((1280., 800.));
         let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
         let window_bounds = if session.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) };

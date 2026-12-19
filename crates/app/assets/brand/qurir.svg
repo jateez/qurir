@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- qurir: a lowercase q whose tail turns into a send arrow. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3B5BFD"/>
+      <stop offset="1" stop-color="#00C2D1"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="60" fill="url(#bg)"/>
+  <rect x="8" y="8" width="240" height="240" rx="60" fill="url(#shine)"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="26" stroke-linecap="round" stroke-linejoin="round">
+    <!-- the bowl -->
+    <circle cx="102" cy="95" r="40"/>
+    <!-- the stem, bending right into the arrow -->
+    <path d="M142 55 V157 a24 24 0 0 0 24 24 H186"/>
+    <!-- the arrow head -->
+    <path d="M174 161 L194 181 L174 201"/>
+  </g>
+</svg>

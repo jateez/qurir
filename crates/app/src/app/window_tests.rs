@@ -805,3 +805,40 @@ fn export_to_postman() {
     assert!(collection.contains("\"schema\""));
     assert!(collection.contains("\"list\""));
 }
+
+/// What the Windows dialogs hand back: a plain folder becomes a new
+/// workspace; several Postman files import collections first.
+#[test]
+fn browsed_paths() {
+    let plain = tempfile::tempdir().unwrap();
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|window, cx| Qurir::new(None, Settings::default(), None, Session::default(), window, cx));
+
+    let folder = plain.path().join("my-api");
+    std::fs::create_dir(&folder).unwrap();
+    let message = view.update(cx, |q, _| q.use_browsed(dialogs::Browse::Workspace, std::slice::from_ref(&folder))).unwrap();
+    assert!(message.starts_with("Started a new workspace"), "{message}");
+    assert!(folder.join("opencollection.yml").is_file());
+    view.read_with(cx, |q, _| assert_eq!(q.workspace.name(), "my-api"));
+
+    // Opening it again just opens it.
+    let message = view.update(cx, |q, _| q.use_browsed(dialogs::Browse::Workspace, std::slice::from_ref(&folder))).unwrap();
+    assert_eq!(message, "Opened my-api");
+
+    let files = tempfile::tempdir().unwrap();
+    let env = files.path().join("dev.postman_environment.json");
+    let collection = files.path().join("shop.postman_collection.json");
+    std::fs::write(&env, r#"{"name":"dev","values":[{"key":"baseUrl","value":"https://api.dev","enabled":true}]}"#).unwrap();
+    std::fs::write(
+        &collection,
+        r#"{"info":{"name":"Shop","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+            "item":[{"name":"list","request":{"method":"GET","url":"{{baseUrl}}/orders"}}]}"#,
+    )
+    .unwrap();
+    let message = view.update(cx, |q, _| q.use_browsed(dialogs::Browse::Import, &[env.clone(), collection.clone()])).unwrap();
+    assert!(message.starts_with("Imported 1 requests"), "collection first: {message}");
+    view.read_with(cx, |q, _| {
+        assert_eq!(q.workspace.requests.len(), 1);
+        assert!(q.workspace.environment("dev").is_some());
+    });
+}

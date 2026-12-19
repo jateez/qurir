@@ -1,3 +1,5 @@
+<img src="crates/app/assets/brand/qurir-256.png" width="96" alt="qurir">
+
 # qurir
 
 A small, offline API client. Native Windows app written in Rust with
@@ -36,7 +38,8 @@ folder you can keep in git.
 
 ## Mouse and keys
 
-Everything has a button or a menu: the method dropdown, Send and Save, the
+Open a folder, import, export and save a response through the usual Windows
+dialogs (a folder that isn't a workspace yet becomes one). Everything has a button or a menu: the method dropdown, Send and Save, the
 environment and workspace switchers, **+** for new requests and imports,
 right-click on a request (rename, duplicate, copy as curl, delete) or in any
 text (cut, copy, paste, select all), and folders that fold. Editing works like
@@ -145,3 +148,10 @@ it created outlives it.
 - `gx` only opens `http` and `https` links.
 - TLS certificates are checked unless you turn it off.
 - `unsafe` code is forbidden in all three crates.
+
+## Credits
+
+Icons are from [Lucide](https://lucide.dev) (ISC, with some icons under MIT from
+Feather); the licence is in `crates/app/assets/icons/LICENSE`. The app icon is
+`crates/app/assets/brand/qurir.svg`; after changing it, run
+`cargo run -p qurir --example make_icon` to redraw the PNGs and `qurir.ico`.
