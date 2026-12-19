@@ -53,3 +53,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/* --title "Qurir $GITHUB_REF_NAME" --generate-notes --verify-tag
+      # The run fails unless the release really has the exe: downloaded
+      # back from GitHub, it must match the checksum and start as a Windows
+      # program ("MZ").
+      - name: Check the release has the Windows exe
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="qurir-$GITHUB_REF_NAME-windows-x64"
+          mkdir check && cd check
+          gh release download "$GITHUB_REF_NAME" --pattern "$name.exe" --pattern "$name.exe.sha256"
+          sha256sum --check "$name.exe.sha256"
+          [ "$(head -c 2 "$name.exe")" = "MZ" ] || { echo "::error::$name.exe is not a Windows executable"; exit 1; }
+          size=$(stat -c %s "$name.exe")
+          [ "$size" -gt 1000000 ] || { echo "::error::$name.exe is only $size bytes"; exit 1; }
+          echo "Release $GITHUB_REF_NAME has $name.exe ($size bytes), checksum OK"
