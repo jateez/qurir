@@ -11,6 +11,9 @@ use super::*;
 
 pub(super) const MAX_TABS: usize = 20;
 const MAX_CLOSED: usize = 20;
+/// Edits kept with a closed tab, so Ctrl-Shift-T brings them back. Bigger
+/// ones (a huge pasted body) are let go.
+const MAX_CLOSED_DRAFT: usize = 256 * 1024;
 /// Response text kept for a tab in the background.
 const MAX_STASHED_RESPONSE: usize = 2 * 1024 * 1024;
 
@@ -21,6 +24,18 @@ pub(super) struct OpenTab {
     /// A never-saved request's text while another tab is active.
     pub draft: Option<RequestText>,
     pub view: Option<ResponseView>,
+}
+
+/// A closed tab, for Ctrl-Shift-T: which request, and the edits it had.
+pub(super) struct ClosedTab {
+    id: Option<String>,
+    draft: Option<RequestText>,
+}
+
+impl RequestText {
+    fn size(&self) -> usize {
+        [&self.url, &self.headers, &self.params, &self.body, &self.auth].iter().map(|s| s.len()).sum()
+    }
 }
 
 /// The response panes of a tab in the background.
@@ -92,14 +107,16 @@ impl Qurir {
         if dirty && self.closing_tab != Some(index) {
             self.closing_tab = Some(index);
             let name = tab.id.clone().unwrap_or_else(|| "this new request".into());
-            return self.info(format!("{name} has unsaved changes. Close it again to drop them, or Ctrl-S to keep them"));
+            return self
+                .info(format!("{name} has unsaved changes. Close it again anyway (Ctrl-Shift-T brings it back), or Ctrl-S to save"));
         }
         self.closing_tab = None;
+        // The edits go with the closed tab (not lost: Ctrl-Shift-T).
+        let active_draft = (index == self.active_tab && dirty).then(|| self.current_text());
         let tab = self.tabs.remove(index);
-        if let Some(id) = &tab.id {
-            self.drafts.remove(id);
-        }
-        self.closed_tabs.push(tab.id);
+        let saved_draft = tab.id.as_ref().and_then(|id| self.drafts.remove(id));
+        let draft = active_draft.or(tab.draft).or(saved_draft).filter(|d| d.size() <= MAX_CLOSED_DRAFT);
+        self.closed_tabs.push(ClosedTab { id: tab.id, draft });
         if self.closed_tabs.len() > MAX_CLOSED {
             self.closed_tabs.remove(0);
         }
@@ -121,12 +138,27 @@ impl Qurir {
 
     /// Ctrl-Shift-T: the last closed tab, if its request still exists.
     pub(super) fn reopen_tab(&mut self) {
-        while let Some(id) = self.closed_tabs.pop() {
-            match id {
-                Some(id) if self.workspace.request(&id).is_some() => return self.open_in_tab(Some(id)),
-                Some(_) => continue,
-                None => return self.open_in_tab(None),
+        while let Some(closed) = self.closed_tabs.pop() {
+            if closed.id.as_ref().is_some_and(|id| self.workspace.request(id).is_none()) {
+                continue; // deleted since
             }
+            let open = closed.id.as_ref().and_then(|id| self.tabs.iter().position(|t| t.id.as_ref() == Some(id)));
+            if let Some(i) = open {
+                // Opened again meanwhile: go there, keeping what's there.
+                return self.switch_tab(i);
+            }
+            // Always a tab of its own (not the blank one, which may be in use).
+            self.stash_active();
+            self.tabs.insert(self.active_tab + 1, OpenTab::default());
+            self.active_tab += 1;
+            self.trim_tabs();
+            self.open_request(closed.id);
+            self.clear_response();
+            if let Some(draft) = closed.draft {
+                self.show_request_text(&draft);
+                self.info("Reopened with its unsaved changes");
+            }
+            return;
         }
         self.info("No closed tabs");
     }

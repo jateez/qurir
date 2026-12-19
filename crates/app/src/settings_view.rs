@@ -23,6 +23,7 @@ pub enum Row {
     Timeout,
     FollowRedirects,
     InvalidCerts,
+    RememberCookies,
     WslDistro,
 }
 
@@ -41,6 +42,7 @@ pub const ROWS: &[Row] = &[
     Row::Timeout,
     Row::FollowRedirects,
     Row::InvalidCerts,
+    Row::RememberCookies,
     Row::WslDistro,
 ];
 
@@ -82,6 +84,7 @@ impl Row {
             Row::Timeout => "Timeout",
             Row::FollowRedirects => "Follow redirects",
             Row::InvalidCerts => "Accept invalid certificates",
+            Row::RememberCookies => "Keep cookies after closing",
             Row::WslDistro => "Distro",
         }
     }
@@ -109,6 +112,13 @@ impl Row {
             Row::InvalidCerts => {
                 if s.allow_invalid_certs {
                     "on (dev only)".into()
+                } else {
+                    "off".into()
+                }
+            }
+            Row::RememberCookies => {
+                if s.remember_cookies {
+                    "on (encrypted)".into()
                 } else {
                     "off".into()
                 }
@@ -147,6 +157,7 @@ impl Row {
             Row::Timeout => s.request_timeout_secs = step(s.request_timeout_secs as f32, 5., 5., 600.) as u64,
             Row::FollowRedirects => s.follow_redirects = !s.follow_redirects,
             Row::InvalidCerts => s.allow_invalid_certs = !s.allow_invalid_certs,
+            Row::RememberCookies => s.remember_cookies = !s.remember_cookies,
         }
         Follow::Apply
     }

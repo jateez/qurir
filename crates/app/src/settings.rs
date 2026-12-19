@@ -57,6 +57,9 @@ pub struct Settings {
     pub follow_redirects: bool,
     /// Accept invalid TLS certificates (dev servers only).
     pub allow_invalid_certs: bool,
+    /// Keep each environment's cookies (your logins) after Qurir closes,
+    /// encrypted, with the key in the Windows credential store.
+    pub remember_cookies: bool,
 
     /// WSL distribution that `/home/...` paths point into on Windows.
     pub wsl_distro: String,
@@ -91,6 +94,7 @@ impl Default for Settings {
             request_timeout_secs: 30,
             follow_redirects: true,
             allow_invalid_certs: false,
+            remember_cookies: true,
             wsl_distro: "Ubuntu".into(),
             wsl_home: None,
             recent_workspaces: Vec::new(),

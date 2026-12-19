@@ -58,6 +58,9 @@ impl Qurir {
     /// Save and use the current settings right away.
     pub(super) fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_settings();
+        if !self.settings.remember_cookies {
+            self.forget_saved_cookies();
+        }
         self.refresh_clients();
         self.apply_theme(window.appearance());
         self.configure_editors();

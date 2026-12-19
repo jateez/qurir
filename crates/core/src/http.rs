@@ -4,6 +4,7 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -54,19 +55,27 @@ pub struct CookieInfo {
 /// The cookie session: reqwest stores and sends through it, and the app can
 /// list and remove what's in it.
 #[derive(Default)]
-pub struct Cookies(Mutex<cookie_store::CookieStore>);
+pub struct Cookies {
+    store: Mutex<cookie_store::CookieStore>,
+    /// Something changed since the last [`HttpClient::export_cookies`].
+    changed: AtomicBool,
+}
 
 impl Cookies {
     fn store(&self) -> std::sync::MutexGuard<'_, cookie_store::CookieStore> {
         // A panic elsewhere mid-update leaves a usable store; keep going.
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
 impl reqwest::cookie::CookieStore for Cookies {
     fn set_cookies(&self, headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
         let parsed = headers.filter_map(|v| v.to_str().ok()).filter_map(|s| cookie_store::RawCookie::parse(s.to_owned()).ok());
-        self.store().store_response_cookies(parsed, url);
+        let mut parsed = parsed.peekable();
+        if parsed.peek().is_some() {
+            self.store().store_response_cookies(parsed, url);
+            self.changed.store(true, Ordering::Relaxed);
+        }
     }
 
     fn cookies(&self, url: &Url) -> Option<HeaderValue> {
@@ -198,11 +207,39 @@ impl HttpClient {
     }
 
     pub fn remove_cookie(&self, cookie: &CookieInfo) -> bool {
-        self.cookies.store().remove(&cookie.domain, &cookie.path, &cookie.name).is_some()
+        let removed = self.cookies.store().remove(&cookie.domain, &cookie.path, &cookie.name).is_some();
+        self.cookies.changed.fetch_or(removed, Ordering::Relaxed);
+        removed
     }
 
     pub fn clear_cookies(&self) {
         self.cookies.store().clear();
+        self.cookies.changed.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the jar changed since it was last exported (and so needs saving).
+    pub fn cookies_changed(&self) -> bool {
+        self.cookies.changed.load(Ordering::Relaxed)
+    }
+
+    /// The unexpired cookies as JSON, session cookies included (they are the
+    /// login). Empty when there are none. Clears [`Self::cookies_changed`].
+    pub fn export_cookies(&self) -> Result<Vec<u8>> {
+        let store = self.cookies.store();
+        self.cookies.changed.store(false, Ordering::Relaxed);
+        let live: Vec<_> = store.iter_unexpired().cloned().collect();
+        if live.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(serde_json::to_vec(&live)?)
+    }
+
+    /// Put back cookies from [`Self::export_cookies`]; expired ones are dropped.
+    pub fn import_cookies(&self, json: &[u8]) -> Result<()> {
+        let loaded = cookie_store::serde::json::load(json).map_err(|e| anyhow::anyhow!("reading saved cookies: {e}"))?;
+        *self.cookies.store() = loaded;
+        self.cookies.changed.store(false, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Send a request. Large bodies are written under `spill_dir`.
@@ -298,6 +335,15 @@ mod tests {
         let mut sent: Vec<String> = client.cookies_for("https://api.dev/orders").unwrap().split("; ").map(String::from).collect();
         sent.sort();
         assert_eq!(sent, ["sid=abc", "theme=dark"]);
+
+        // Saved and loaded back (a restart): the same cookies, session ones too.
+        assert!(client.cookies_changed());
+        let saved = client.export_cookies().unwrap();
+        assert!(!client.cookies_changed());
+        let restarted = HttpClient::new(&HttpSettings::default()).unwrap();
+        restarted.import_cookies(&saved).unwrap();
+        assert_eq!(restarted.list_cookies(), list);
+        assert!(HttpClient::new(&HttpSettings::default()).unwrap().export_cookies().unwrap().is_empty());
 
         // New settings keep the session.
         let rebuilt = client.with_settings(&HttpSettings::default()).unwrap();

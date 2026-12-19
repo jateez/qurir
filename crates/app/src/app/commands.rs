@@ -427,7 +427,8 @@ impl Qurir {
                 Ok(None)
             }
             "cookies" => {
-                self.overlay = Some(overlays::Overlay::Cookies);
+                self.overlay = None;
+                self.toggle_overlay(overlays::Overlay::Cookies);
                 Ok(None)
             }
             "keys" => {

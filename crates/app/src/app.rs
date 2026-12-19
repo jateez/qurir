@@ -22,6 +22,7 @@ use gpui::{
     MouseMoveEvent, ScrollEvent, SharedString, Stateful, StyledText, Subscription, Task, Window, WindowAppearance,
 };
 use qurir_core::chain::{self, StepResult};
+use qurir_core::cookie_vault::{self, CookieVault};
 use qurir_core::highlight::Language;
 use qurir_core::history::History;
 use qurir_core::http::{HttpClient, HttpSettings, Response};
@@ -247,7 +248,7 @@ pub struct Qurir {
     tabs: Vec<tabs::OpenTab>,
     active_tab: usize,
     /// Closed tabs, newest last, for Ctrl-Shift-T.
-    closed_tabs: Vec<Option<String>>,
+    closed_tabs: Vec<tabs::ClosedTab>,
     /// A tab with unsaved changes asked to close once.
     closing_tab: Option<usize>,
     /// The shortcut sheet, the environment quick look or the cookies.
@@ -258,6 +259,9 @@ pub struct Qurir {
     environment: Option<String>,
     vars: Vars,
     clients: HashMap<String, Arc<HttpClient>>,
+    /// Where cookie sessions are kept between runs (opened on first use,
+    /// since it reads the key from the credential store).
+    vault: Option<Arc<CookieVault>>,
     last: Option<LastResponse>,
     status_line: Option<StatusInfo>,
 
@@ -349,6 +353,7 @@ impl Qurir {
             environment: None,
             vars: Vars::new(),
             clients: HashMap::new(),
+            vault: None,
             last: None,
             status_line: None,
             sending: None,
@@ -481,6 +486,8 @@ impl Qurir {
         self.active_tab = 0;
         self.closed_tabs.clear();
         self.closing_tab = None;
+        // The old workspace's sessions are kept for next time.
+        self.save_cookies();
         self.clients.clear();
         self.sidebar_index = 0;
         self.select_environment(None);
@@ -723,6 +730,7 @@ impl Qurir {
 
     /// Remember where we are, for next time.
     fn save_session(&self, window: &Window) {
+        self.save_cookies();
         let bounds = window.window_bounds();
         let size = bounds.get_bounds().size;
         let name = |pane| match pane {
@@ -770,8 +778,62 @@ impl Qurir {
             return Ok(client.clone());
         }
         let client = Arc::new(HttpClient::new(&self.http_settings())?);
+        if let Some(vault) = self.cookie_vault() {
+            match vault.load(&cookie_vault::scope(&self.workspace.root, self.environment.as_deref())) {
+                Ok(Some(json)) => {
+                    if let Err(e) = client.import_cookies(&json) {
+                        log::warn!("{e:#}");
+                    }
+                }
+                Ok(None) => {}
+                // Unreadable (another key, changed on disk): start empty.
+                Err(e) => log::warn!("{e:#}"),
+            }
+        }
         self.clients.insert(key, client.clone());
         Ok(client)
+    }
+
+    /// The cookie vault, if cookies are remembered and the credential store
+    /// works. Without one, cookies last until Qurir closes, as before.
+    fn cookie_vault(&mut self) -> Option<Arc<CookieVault>> {
+        if !self.settings.remember_cookies {
+            return None;
+        }
+        if self.vault.is_none() {
+            let dir = cookie_dir()?;
+            // Tests never touch the real credential store.
+            let vault = if cfg!(test) { Ok(CookieVault::with_key(dir, [42; 32])) } else { CookieVault::open(dir) };
+            match vault {
+                Ok(vault) => self.vault = Some(Arc::new(vault)),
+                Err(e) => {
+                    log::warn!("cookies won't be kept between runs: {e:#}");
+                    return None;
+                }
+            }
+        }
+        self.vault.clone()
+    }
+
+    /// Write the cookie sessions that changed since they were last saved.
+    pub(super) fn save_cookies(&self) {
+        let Some(vault) = self.vault.as_ref().filter(|_| self.settings.remember_cookies) else { return };
+        for (env, client) in self.clients.iter().filter(|(_, c)| c.cookies_changed()) {
+            let scope = cookie_vault::scope(&self.workspace.root, Some(env.as_str()).filter(|e| !e.is_empty()));
+            if let Err(e) = client.export_cookies().and_then(|json| vault.save(&scope, &json)) {
+                log::warn!("saving cookies: {e:#}");
+            }
+        }
+    }
+
+    /// "Remember cookies" turned off: nothing stays on disk.
+    pub(super) fn forget_saved_cookies(&mut self) {
+        if let Some(dir) = cookie_dir().filter(|d| d.is_dir()) {
+            if let Err(e) = std::fs::remove_dir_all(&dir) {
+                log::warn!("removing saved cookies: {e:#}");
+            }
+        }
+        self.vault = None;
     }
 
     fn http_settings(&self) -> HttpSettings {
@@ -1001,6 +1063,13 @@ mod toolbar;
 #[cfg(test)]
 mod window_tests;
 
+/// Saved cookie sessions: `%LOCALAPPDATA%\qurir\cookies` (a throwaway folder in tests).
+fn cookie_dir() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return Settings::dir().map(|d| d.join("cookies"));
+    }
+    dirs::data_local_dir().map(|d| d.join("qurir").join("cookies"))
+}
 #[cfg(test)]
 mod tests {
     use super::*;

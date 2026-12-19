@@ -53,6 +53,8 @@ impl Qurir {
     pub(super) fn finish_send(&mut self, result: Result<Execution>, shown: Option<Shown>, vars: Vars, sent: HttpSpec) {
         self.sending = None;
         self.send_started = None;
+        // Even a failed send may have set cookies on the way (redirects).
+        self.save_cookies();
         let exec = match result {
             Ok(exec) => exec,
             Err(e) => {

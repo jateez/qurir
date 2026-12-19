@@ -93,6 +93,7 @@ impl Qurir {
 
     pub(super) fn finish_chain(&mut self, vars: Vars) {
         self.show_chain_progress();
+        self.save_cookies();
         if let Some(run) = self.chain.take() {
             let steps = run.steps.lock().map(|s| s.clone()).unwrap_or_default();
             let secrets = self.secret_values();

@@ -76,6 +76,13 @@ impl Qurir {
         } else {
             Some(overlay)
         };
+        // Saved cookies load with the client: make it, so they show before
+        // the first send.
+        if matches!(self.overlay, Some(Overlay::Cookies)) {
+            if let Err(e) = self.client() {
+                self.error(format!("{e:#}"));
+            }
+        }
     }
 
     pub(super) fn render_overlay(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -229,6 +236,7 @@ impl Qurir {
                         if let Some(client) = this.clients.get(&key) {
                             client.remove_cookie(&cookie);
                         }
+                        this.save_cookies();
                     }))
             })
             .collect();
@@ -254,13 +262,18 @@ impl Qurir {
                     .py(px(6.))
                     .border_t_1()
                     .border_color(rgb(t.border))
-                    .child(div().flex_1().text_color(rgb(t.muted)).child("Each environment has its own cookies, kept until Qurir closes."))
+                    .child(div().flex_1().text_color(rgb(t.muted)).child(if self.settings.remember_cookies {
+                        "Each environment has its own cookies, kept encrypted after Qurir closes."
+                    } else {
+                        "Each environment has its own cookies, kept until Qurir closes."
+                    }))
                     .when(!empty, |d| {
                         d.child(self.labeled(Icon::Trash, "Clear all", toolbar::Style::Plain, cx, |this, _, _, _| {
                             let key = this.environment.clone().unwrap_or_default();
                             if let Some(client) = this.clients.get(&key) {
                                 client.clear_cookies();
                             }
+                            this.save_cookies();
                             this.info("Cookies cleared");
                         }))
                     }),

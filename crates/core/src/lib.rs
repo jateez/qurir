@@ -10,6 +10,7 @@
 //! ones). A *sample* is a saved request with its response.
 
 pub mod chain;
+pub mod cookie_vault;
 pub mod curl;
 pub mod env;
 pub mod highlight;

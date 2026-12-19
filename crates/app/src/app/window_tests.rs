@@ -588,6 +588,27 @@ fn a_full_session_leaves_nothing_behind() {
 
     let left: Vec<_> = spill_files().difference(&spills_before).cloned().collect();
     assert!(left.is_empty(), "spilled bodies left behind: {left:?}");
+
+    // A restart: the session cookie is still there, and on disk it's sealed.
+    let jars: Vec<_> = std::fs::read_dir(cookie_dir().unwrap()).unwrap().flatten().map(|e| e.path()).collect();
+    assert!(!jars.is_empty(), "cookies were saved");
+    for jar in &jars {
+        assert!(!String::from_utf8_lossy(&std::fs::read(jar).unwrap()).contains("abc123"), "stored encrypted");
+    }
+    let mut cx = TestAppContext::single();
+    let start = root.path().to_path_buf();
+    let (view, cx) = cx.add_window_view(move |window, cx| Qurir::new(Some(start), vim_settings(), None, Session::default(), window, cx));
+    view.update(cx, |q, _| q.toggle_overlay(overlays::Overlay::Cookies));
+    view.read_with(cx, |q, _| {
+        let cookies = q.current_cookies();
+        assert!(cookies.iter().any(|c| c.name == "sid" && c.value == "abc123"), "{cookies:?}");
+    });
+    // "Keep cookies" off: the saved ones are removed.
+    view.update(cx, |q, _| {
+        q.settings.remember_cookies = false;
+        q.forget_saved_cookies();
+    });
+    assert!(!cookie_dir().unwrap().exists());
 }
 
 // ================================================================ vim off, mouse, curl, Postman
@@ -999,7 +1020,10 @@ fn tabs_like_a_browser() {
     assert_eq!(state(cx), (1, Some("users/list".into())));
     cx.simulate_keystrokes("ctrl-shift-t");
     assert_eq!(state(cx), (2, Some("users/create".into())));
-    view.read_with(cx, |q, _| assert!(!q.is_dirty(), "its dropped draft stays dropped"));
+    view.read_with(cx, |q, _| {
+        assert_eq!(q.body.text(), "{\"draft\": true}", "with the edits it was closed with");
+        assert!(q.is_dirty(), "still unsaved");
+    });
 
     // Ctrl-T: a blank one, URL focused. Renaming follows into open tabs.
     cx.simulate_keystrokes("ctrl-t");
