@@ -311,7 +311,7 @@ impl Qurir {
             }
             "theme" => {
                 match arg {
-                    Some(name) => self.set_theme(name, cx),
+                    Some(name) => self.set_theme(name, false, cx),
                     None => self.open_picker(PickerKind::Theme),
                 }
                 Ok(None)
@@ -496,7 +496,10 @@ impl Qurir {
                 });
                 Ok(None)
             }
-            "help" | "h" => Ok(Some(if self.settings.vim { VIM_HELP } else { HELP }.into())),
+            "help" | "h" => {
+                self.overlay = Some(overlays::Overlay::Shortcuts);
+                Ok(None)
+            }
             _ => Err(anyhow!("unknown command :{name}. Try :help")),
         };
         self.report(result);
@@ -749,6 +752,3 @@ impl Qurir {
         }
     }
 }
-
-pub(super) const HELP: &str = "Ctrl-Enter send · Ctrl-S save · Ctrl-P find · Ctrl-Shift-P commands · Ctrl-E env · Ctrl-/ all shortcuts · right-click for more · :vim on for vim keys";
-pub(super) const VIM_HELP: &str = "Ctrl-Enter send · Ctrl-s save · Ctrl-h/j/k/l move · Tab next tab · ␣ff find · ␣fe env · ␣yc curl · Ctrl-Shift-P commands · :open :new :env :import :export :saveas :sample :theme :settings";

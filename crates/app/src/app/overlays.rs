@@ -85,21 +85,27 @@ impl Qurir {
         }
     }
 
-    pub(super) fn render_overlay(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn render_overlay(&self, window_height: f32, cx: &mut Context<Self>) -> Option<Div> {
         let panel = match self.overlay.as_ref()? {
-            Overlay::Shortcuts => self.render_shortcuts(),
+            Overlay::Shortcuts => self.render_help(window_height, cx),
             Overlay::QuickLook(at) => self.render_quick_look(*at, cx),
             Overlay::Cookies => self.render_cookies(cx),
         };
         let centred = !matches!(self.overlay, Some(Overlay::QuickLook(_)));
         Some(
             menus::backdrop(cx, |this, _| this.overlay = None)
-                .when(centred, |d| d.flex().justify_center().pt(px(70.)))
+                .when(centred, |d| d.flex().items_center().justify_center())
                 .child(panel.on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()))),
         )
     }
 
     fn panel(&self, title: impl Into<SharedString>, icon: Icon, width: f32) -> Div {
+        self.panel_with(title, icon, width, None)
+    }
+
+    /// The popups' common frame: a title bar (icon, title, an optional
+    /// button on the right), then whatever the caller adds.
+    pub(super) fn panel_with(&self, title: impl Into<SharedString>, icon: Icon, width: f32, right: Option<Stateful<Div>>) -> Div {
         let t = &self.theme;
         div().w(px(width)).flex().flex_col().bg(rgb(t.surface)).border_1().border_color(rgb(t.border)).rounded(px(6.)).shadow_lg().child(
             div()
@@ -107,32 +113,66 @@ impl Qurir {
                 .items_center()
                 .gap(px(8.))
                 .px(px(12.))
-                .py(px(8.))
+                .py(px(6.))
                 .border_b_1()
                 .border_color(rgb(t.border))
                 .child(icon.draw(self.settings.ui_font_size, t.accent))
-                .child(div().flex_1().child(title.into())),
+                .child(div().flex_1().child(title.into()))
+                .children(right),
         )
     }
 
-    fn render_shortcuts(&self) -> Div {
+    /// `:help` and Ctrl-/: every shortcut and every command, scrolling when
+    /// the window is short.
+    fn render_help(&self, window_height: f32, cx: &mut Context<Self>) -> Div {
         let t = &self.theme;
-        let groups = SHORTCUTS.iter().map(|(group, keys)| {
-            div().flex().flex_col().gap(px(2.)).w(px(330.)).child(div().pb(px(2.)).text_color(rgb(t.muted)).child(*group)).children(
-                keys.iter().map(|(keys, what)| {
-                    div()
-                        .flex()
-                        .gap(px(10.))
-                        .child(div().w(px(130.)).flex_shrink_0().text_color(rgb(t.accent)).child(*keys))
-                        .child(div().text_color(rgb(t.fg)).child(*what))
-                }),
-            )
+        let key_row = |keys: String, what: String| {
+            div()
+                .flex()
+                .gap(px(10.))
+                .child(div().w(px(130.)).flex_shrink_0().text_color(rgb(t.accent)).child(keys))
+                .child(div().min_w(px(0.)).text_color(rgb(t.fg)).child(what))
+        };
+        let group = |title: &str, rows: Vec<Div>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .w(px(330.))
+                .child(div().pb(px(2.)).text_color(rgb(t.muted)).child(title.to_string()))
+                .children(rows)
+        };
+        let mut groups: Vec<Div> = SHORTCUTS
+            .iter()
+            .map(|(title, keys)| group(title, keys.iter().map(|(k, w)| key_row(k.to_string(), w.to_string())).collect()))
+            .collect();
+        if self.settings.vim {
+            groups.push(group("Space leader (vim)", LEADER.iter().map(|(k, w)| key_row(format!("␣{k}"), w.to_string())).collect()));
+        }
+        let commands = super::commands::COMMANDS.iter().map(|(name, what)| {
+            div()
+                .flex()
+                .gap(px(10.))
+                .child(div().w(px(130.)).flex_shrink_0().text_color(rgb(t.accent)).child(format!(":{name}")))
+                .child(div().flex_1().min_w(px(0.)).text_color(rgb(t.fg)).child(what.to_string()))
         });
-        let hint =
-            if self.settings.vim { "Vim keys are on: :help lists the rest" } else { "Vim keys are off. Turn them on in settings (Ctrl-,)" };
-        self.panel("Keyboard shortcuts", Icon::Keyboard, 720.)
-            .child(div().p(px(14.)).flex().flex_wrap().gap(px(16.)).children(groups))
-            .child(div().px(px(14.)).pb(px(10.)).text_color(rgb(t.muted)).child(hint))
+        let hint = if self.settings.vim {
+            "Vim keys are on. Tab completes commands; Esc closes"
+        } else {
+            "Vim keys are off; turn them on in settings (Ctrl-,). Esc closes"
+        };
+        let close = self.icon_button(Icon::X, "Close  Esc", cx, |this, _, _, _| this.overlay = None);
+        self.panel_with("Help", Icon::Keyboard, 720., Some(close))
+            .child(
+                div()
+                    .id("help")
+                    .max_h(px((window_height - 120.).max(160.)))
+                    .overflow_y_scroll()
+                    .child(div().p(px(14.)).flex().flex_wrap().gap(px(16.)).children(groups))
+                    .child(div().px(px(14.)).pb(px(4.)).text_color(rgb(t.muted)).child("Commands (type : first)"))
+                    .child(div().px(px(14.)).pb(px(12.)).flex().flex_col().gap(px(2.)).children(commands)),
+            )
+            .child(div().px(px(14.)).py(px(8.)).border_t_1().border_color(rgb(t.border)).text_color(rgb(t.muted)).child(hint))
     }
 
     /// The variables in use: from the environment, and any set this session.

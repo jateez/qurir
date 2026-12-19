@@ -207,6 +207,26 @@ impl CommandLine {
         }
     }
 
+    /// What fits what's typed so far, best first, without changing the
+    /// text: the suggestions shown while typing. A command typed in full
+    /// stays in the list, so its description still shows.
+    pub fn suggestions(&self, candidates: impl FnOnce(Target<'_>) -> Candidates) -> Vec<String> {
+        let target = self.target();
+        let base = match target {
+            Target::Command(_) => 0,
+            Target::Arg { arg, .. } => self.cursor - arg.len(),
+        };
+        let found = candidates(target);
+        let start = (base + found.from).min(self.cursor);
+        let typed = &self.text[start..self.cursor];
+        let exact = found.items.iter().find(|i| i.eq_ignore_ascii_case(typed)).cloned();
+        let mut items = matching(found.items, typed);
+        if let Some(exact) = exact {
+            items.insert(0, exact);
+        }
+        items
+    }
+
     fn replace_word(&mut self, start: usize, with: &str) {
         self.text.replace_range(start..self.cursor, with);
         self.cursor = start + with.len();
@@ -339,6 +359,22 @@ mod tests {
             Candidates { from: arg.rfind(' ').map_or(0, |i| i + 1), items: vec!["Ubuntu".into(), "Ubuntu-24.04".into()] }
         });
         assert_eq!(line.text(), "wsl distro Ubuntu");
+    }
+
+    #[test]
+    fn suggestions_follow_typing_without_changing_the_text() {
+        let line = CommandLine::new("th");
+        let commands = |_: Target<'_>| names(&["theme", "tabnew", "table", "with-th"]);
+        assert_eq!(line.suggestions(commands), vec!["theme", "with-th"]);
+        assert_eq!(line.text(), "th");
+        // Typed in full: still listed (its description shows), first.
+        assert_eq!(CommandLine::new("table").suggestions(commands), vec!["table"]);
+        // An argument: matched against what's typed after the command.
+        let envs = |t: Target<'_>| {
+            assert_eq!(t, Target::Arg { command: "env", arg: "pr" });
+            names(&["dev", "prod", "preview"])
+        };
+        assert_eq!(CommandLine::new("env pr").suggestions(envs), vec!["prod", "preview"]);
     }
 
     #[test]

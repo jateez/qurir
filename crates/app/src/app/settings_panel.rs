@@ -5,7 +5,7 @@ use super::*;
 impl Qurir {
     pub(super) fn settings_key(&mut self, key: KeyPress, window: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.settings_row else { return };
-        let last = settings_view::ROWS.len() - 1;
+        let last = settings_view::rows(&self.settings).len() - 1;
         let change = match (key.key, key.ctrl) {
             (Key::Esc | Key::Char('q'), false) | (Key::Char('c' | '['), true) => {
                 self.settings_row = None;
@@ -37,7 +37,7 @@ impl Qurir {
             _ => None,
         };
         if let Some(now) = self.settings_row {
-            self.settings_scroll.scroll_to_item(settings_child_index(now));
+            self.settings_scroll.scroll_to_item(settings_child_index(&self.settings, now));
         }
         let Some(forward) = change else { return };
         self.change_setting(row, forward, window, cx);
@@ -45,9 +45,20 @@ impl Qurir {
 
     /// Change a row (a key or a click), then do what it asks.
     pub(super) fn change_setting(&mut self, row: usize, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        match settings_view::ROWS[row].change(&mut self.settings, forward) {
-            Follow::Apply => self.apply_settings(window, cx),
-            Follow::PickTheme => self.open_picker(PickerKind::Theme),
+        let rows = settings_view::rows(&self.settings);
+        let Some(&chosen) = rows.get(row) else { return };
+        match chosen.change(&mut self.settings, forward) {
+            Follow::Apply => {
+                self.apply_settings(window, cx);
+                // Rows can come and go (the theme rows follow Appearance):
+                // stay on the same one.
+                let now = settings_view::rows(&self.settings);
+                self.settings_row = Some(now.iter().position(|r| *r == chosen).unwrap_or(0));
+            }
+            Follow::PickTheme { dark } => {
+                self.theme_only = Some(dark);
+                self.open_picker(PickerKind::Theme);
+            }
             Follow::Prompt(text) => {
                 self.settings_row = None;
                 self.open_command_line(text);
@@ -74,9 +85,9 @@ impl Qurir {
         let t = &self.theme;
         let s = &self.settings;
         let mut rows: Vec<Div> = Vec::new();
-        for (i, row) in settings_view::ROWS.iter().enumerate() {
+        for (i, row) in settings_view::rows(s).iter().enumerate() {
             if let Some(section) = row.section() {
-                rows.push(div().px(px(14.)).pt(px(if i == 0 { 2. } else { 10. })).pb(px(2.)).text_color(rgb(t.accent)).child(section));
+                rows.push(div().px(px(14.)).pt(px(if i == 0 { 4. } else { 12. })).pb(px(2.)).text_color(rgb(t.accent)).child(section));
             }
             let on = i == selected;
             let value_color = if row.is_risky(s) {
@@ -89,8 +100,11 @@ impl Qurir {
             rows.push(
                 div()
                     .flex()
-                    .px(px(14.))
+                    .items_center()
+                    .mx(px(6.))
+                    .px(px(8.))
                     .py(px(2.))
+                    .rounded(px(4.))
                     .cursor_pointer()
                     .hover(|d| d.bg(rgb(t.panel)))
                     .when(on, |d| d.bg(rgb(t.selection)))
@@ -113,8 +127,20 @@ impl Qurir {
                             cx.notify();
                         }),
                     )
-                    .child(div().flex_1().text_color(rgb(if on { t.fg } else { t.muted })).child(row.label()))
-                    .child(div().text_color(rgb(value_color)).child(if on { format!("‹ {} ›", row.value(s)) } else { row.value(s) })),
+                    .child(div().flex_1().min_w(px(0.)).truncate().text_color(rgb(if on { t.fg } else { t.muted })).child(row.label(s)))
+                    // A fixed column with room for the arrows, so rows don't shift.
+                    .child(
+                        div()
+                            .w(px(230.))
+                            .flex_shrink_0()
+                            .flex()
+                            .justify_end()
+                            .gap(px(6.))
+                            .text_color(rgb(value_color))
+                            .child(div().text_color(rgb(if on { t.muted } else { t.surface })).child("‹"))
+                            .child(div().min_w(px(0.)).truncate().child(row.value(s)))
+                            .child(div().text_color(rgb(if on { t.muted } else { t.surface })).child("›")),
+                    ),
             );
         }
         let footer = if self.settings.vim {
@@ -122,40 +148,31 @@ impl Qurir {
         } else {
             "Click to change (right-click: back)  ·  arrows work too  ·  Esc closes"
         };
-        Some(
-            super::menus::backdrop(cx, |this, _| this.settings_row = None).flex().justify_center().pt(px(56.)).child(
+        let close = self.icon_button(Icon::X, "Close  Esc", cx, |this, _, _, _| this.settings_row = None);
+        let panel = self
+            .panel_with("Settings", Icon::Settings, 600., Some(close))
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()))
+            .child(
                 div()
-                    .on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()))
-                    .h_auto()
-                    .w(px(560.))
-                    .bg(rgb(t.surface))
-                    .border_1()
-                    .border_color(rgb(t.accent))
-                    .rounded(px(6.))
-                    .shadow_lg()
-                    .py(px(8.))
+                    .id("settings-rows")
                     .flex()
                     .flex_col()
-                    .child(div().px(px(14.)).pb(px(6.)).text_color(rgb(t.fg)).child("Settings"))
-                    .child(
-                        div()
-                            .id("settings-rows")
-                            .flex()
-                            .flex_col()
-                            .max_h(px((window_height - 180.).max(120.)))
-                            .overflow_y_scroll()
-                            .track_scroll(&self.settings_scroll)
-                            .children(rows),
-                    )
-                    .child(div().px(px(14.)).pt(px(10.)).text_color(rgb(t.muted)).child(footer)),
-            ),
-        )
+                    .py(px(4.))
+                    // Title, footer and some air: the rest of the window.
+                    .max_h(px((window_height - 160.).max(120.)))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.settings_scroll)
+                    .children(rows),
+            )
+            .child(div().px(px(14.)).py(px(8.)).border_t_1().border_color(rgb(t.border)).text_color(rgb(t.muted)).child(footer));
+        Some(super::menus::backdrop(cx, |this, _| this.settings_row = None).flex().items_center().justify_center().child(panel))
     }
 }
 
 /// Where a settings row sits among the drawn children (section titles
 /// take a child each).
-fn settings_child_index(row: usize) -> usize {
-    let sections = settings_view::ROWS[..=row].iter().filter(|r| r.section().is_some()).count();
+fn settings_child_index(s: &crate::settings::Settings, row: usize) -> usize {
+    let rows = settings_view::rows(s);
+    let sections = rows[..=row.min(rows.len() - 1)].iter().filter(|r| r.section().is_some()).count();
     row + sections
 }

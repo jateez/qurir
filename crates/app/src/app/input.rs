@@ -348,14 +348,34 @@ impl Qurir {
     pub(super) fn open_command_line(&mut self, text: impl Into<String>) {
         self.command = Some(CommandLine::new(text));
         self.command_history_index = None;
+        self.command_hints.clear();
+    }
+
+    /// Suggestions under the command line, worked out as you type. Paths
+    /// aren't listed (reading folders on each key could stall typing on a
+    /// slow drive); Tab still completes them.
+    fn refresh_command_hints(&mut self, cx: &App) {
+        self.command_hints.clear();
+        let Some(command) = self.command.as_ref().filter(|c| !c.text().is_empty() && c.menu().is_none()) else { return };
+        if let crate::cmdline::Target::Arg { command: name, .. } = command.target() {
+            if matches!(name, "open" | "import" | "saveas" | "export" | "wsl" | "font") {
+                return;
+            }
+        }
+        self.command_hints = command.suggestions(|target| self.complete_command(target, cx));
+        self.command_hints.truncate(MAX_COMMAND_HINTS);
     }
 
     pub(super) fn command_key(&mut self, key: KeyPress, window: &mut Window, cx: &mut Context<Self>) {
         let Some(command) = self.command.as_mut() else { return };
         match command.handle(key) {
-            Action::None => {}
-            Action::Close => self.command = None,
+            Action::None => self.refresh_command_hints(cx),
+            Action::Close => {
+                self.command = None;
+                self.command_hints.clear();
+            }
             Action::Run => {
+                self.command_hints.clear();
                 let line = self.command.take().map(|c| c.text().trim().to_string()).unwrap_or_default();
                 if !line.is_empty() {
                     self.command_history.retain(|c| c != &line);
@@ -371,8 +391,12 @@ impl Qurir {
                 let Some(mut command) = self.command.take() else { return };
                 command.complete(forward, |target| self.complete_command(target, cx));
                 self.command = Some(command);
+                self.refresh_command_hints(cx);
             }
-            Action::Recall(older) => self.recall_command(older),
+            Action::Recall(older) => {
+                self.recall_command(older);
+                self.refresh_command_hints(cx);
+            }
         }
     }
 
@@ -399,6 +423,7 @@ impl Qurir {
             (Key::Esc, _) | (Key::Char('c' | '['), true) => {
                 let previewing = picker.kind == PickerKind::Theme;
                 self.picker = None;
+                self.theme_only = None;
                 if previewing {
                     // Back to the saved theme.
                     self.apply_theme(cx.window_appearance());

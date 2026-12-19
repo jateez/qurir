@@ -20,6 +20,8 @@ impl Qurir {
             PickerKind::Theme => self
                 .palettes
                 .iter()
+                // From a settings row: only the themes that row can use.
+                .filter(|p| self.theme_only.is_none_or(|dark| (p.appearance == Appearance::Dark) == dark))
                 .map(|p| PickerItem::new(&p.name, if p.appearance == Appearance::Dark { "dark" } else { "light" }, &p.name))
                 .collect(),
             PickerKind::Variable => {
@@ -111,7 +113,11 @@ impl Qurir {
                 let name = self.environment.clone().unwrap_or_else(|| "no environment".into());
                 self.info(format!("Using {name}"));
             }
-            PickerKind::Theme => self.set_theme(&item.value, cx),
+            PickerKind::Theme => {
+                // Picked for a settings row: that row's theme, the look stays.
+                let for_row = self.theme_only.take().is_some();
+                self.set_theme(&item.value, for_row, cx);
+            }
             PickerKind::Variable => {
                 cx.write_to_clipboard(ClipboardItem::new_string(item.value.clone()));
                 self.info(format!("Copied {}", item.value));
@@ -189,7 +195,7 @@ impl Qurir {
         items
     }
 
-    pub(super) fn set_theme(&mut self, name: &str, cx: &mut Context<Self>) {
+    pub(super) fn set_theme(&mut self, name: &str, keep_look: bool, cx: &mut Context<Self>) {
         let Some(palette) = self.palettes.iter().find(|p| p.name.eq_ignore_ascii_case(name)) else {
             return self.error(format!("no theme named {name}"));
         };
@@ -204,7 +210,7 @@ impl Qurir {
             ThemeMode::Light => false,
             ThemeMode::System => system_dark,
         };
-        if showing_dark != (palette.appearance == Appearance::Dark) {
+        if !keep_look && showing_dark != (palette.appearance == Appearance::Dark) {
             self.settings.theme_mode = if palette.appearance == Appearance::Dark { ThemeMode::Dark } else { ThemeMode::Light };
         }
         self.apply_theme(cx.window_appearance());

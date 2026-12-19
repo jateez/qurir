@@ -1158,3 +1158,51 @@ fn set_as_variable_and_overlays() {
     cx.run_until_parked();
     view.read_with(cx, |q, _| assert!(q.overlay.is_some()));
 }
+
+#[test]
+fn help_settings_themes_and_command_suggestions() {
+    let (_root, view, cx) = plain_window("help");
+
+    // :help opens the help window (all keys and commands), Esc closes it.
+    run(&view, cx, "help");
+    view.read_with(cx, |q, _| assert!(matches!(q.overlay, Some(overlays::Overlay::Shortcuts))));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    view.read_with(cx, |q, _| assert!(q.overlay.is_none()));
+
+    // A fixed look has one theme row, and its picker lists only that kind.
+    view.update(cx, |q, _| q.settings.theme_mode = ThemeMode::Dark);
+    let rows = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |q, _| settings_view::rows(&q.settings));
+    assert!(!rows(cx).contains(&settings_view::Row::LightTheme));
+    cx.update(|window, cx| {
+        view.update(cx, |q, cx| {
+            q.settings_row = Some(1);
+            q.change_setting(1, true, window, cx);
+        })
+    });
+    view.read_with(cx, |q, _| {
+        let picker = q.picker.as_ref().expect("theme picker");
+        let dark: Vec<_> = q.palettes.iter().filter(|p| p.appearance == Appearance::Dark).map(|p| p.name.clone()).collect();
+        assert!(picker.visible().all(|(item, ..)| dark.contains(&item.value)), "dark themes only");
+    });
+    cx.simulate_keystrokes("escape");
+    view.read_with(cx, |q, _| assert!(q.theme_only.is_none()));
+    // Following Windows: a theme for each.
+    view.update(cx, |q, _| q.settings.theme_mode = ThemeMode::System);
+    assert!(rows(cx).contains(&settings_view::Row::LightTheme) && rows(cx).contains(&settings_view::Row::DarkTheme));
+    view.update(cx, |q, _| q.settings_row = None);
+
+    // Typing after ':' suggests commands, with nothing typed for you. (Vim
+    // is off here, so ':' would be text: open it as the palette does.)
+    view.update(cx, |q, _| q.open_command_line(""));
+    cx.simulate_input("ta");
+    view.read_with(cx, |q, _| {
+        assert_eq!(q.command.as_ref().map(|c| c.text().to_string()).as_deref(), Some("ta"));
+        assert!(q.command_hints.iter().any(|h| h == "table") && q.command_hints.iter().any(|h| h == "tabnew"), "{:?}", q.command_hints);
+        assert!(q.command_hints.len() <= MAX_COMMAND_HINTS);
+    });
+    cx.simulate_input("bn");
+    view.read_with(cx, |q, _| assert_eq!(q.command_hints.first().map(String::as_str), Some("tabnew")));
+    cx.simulate_keystrokes("escape");
+    view.read_with(cx, |q, _| assert!(q.command.is_none() && q.command_hints.is_empty()));
+}

@@ -618,6 +618,38 @@ impl Qurir {
         ))
     }
 
+    /// While typing after `:`: what fits, above the command line, each
+    /// command with what it does. The first is what Tab takes.
+    fn render_command_hints(&self) -> Div {
+        let t = &self.theme;
+        let rows = self.command_hints.iter().enumerate().map(|(i, item)| {
+            let what = super::commands::COMMANDS.iter().find(|(name, _)| name == item).map(|(_, what)| *what);
+            div()
+                .flex()
+                .gap(px(14.))
+                .px(px(10.))
+                .py(px(1.))
+                .when(i == 0, |d| d.bg(rgb(t.selection)))
+                .child(div().min_w(px(120.)).flex_shrink_0().text_color(rgb(if i == 0 { t.fg } else { t.accent })).child(item.clone()))
+                .children(what.map(|w| div().min_w(px(0.)).truncate().text_color(rgb(t.muted)).child(w)))
+                .when(i == 0, |d| d.child(div().flex_1()).child(div().flex_shrink_0().text_color(rgb(t.muted)).child("Tab")))
+        });
+        div()
+            .absolute()
+            .bottom(px(28.))
+            .left(px(8.))
+            .w(px(560.))
+            .py(px(4.))
+            .flex()
+            .flex_col()
+            .bg(rgb(t.surface))
+            .border_1()
+            .border_color(rgb(t.border))
+            .rounded(px(6.))
+            .shadow_lg()
+            .children(rows)
+    }
+
     /// Tab's choices in one row, the selected one highlighted; a command's
     /// description shows on the right.
     fn render_command_menu(&self, menu: &crate::cmdline::Menu) -> Div {
@@ -669,6 +701,7 @@ impl Qurir {
             let bar = bar.gap(px(0.)).child(line);
             return match command.menu() {
                 Some(menu) => div().flex().flex_col().child(self.render_command_menu(menu)).child(bar),
+                None if !self.command_hints.is_empty() => div().relative().child(self.render_command_hints()).child(bar),
                 None => bar,
             };
         }
@@ -935,7 +968,7 @@ impl Render for Qurir {
             .children(self.render_settings(height, cx))
             .children(self.render_env_editor(cx))
             .children(self.render_variable_tip())
-            .children(self.render_overlay(cx))
+            .children(self.render_overlay(f32::from(window.viewport_size().height), cx))
             .children(self.render_picker(cx))
             .children(self.render_menu(window.viewport_size(), cx))
     }

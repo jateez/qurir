@@ -66,6 +66,8 @@ const LEADER: &[(&str, &str)] = &[
 ];
 
 const COMMAND_HISTORY: usize = 50;
+/// Suggestions listed above the command line while typing.
+const MAX_COMMAND_HINTS: usize = 8;
 const SIDEBAR_WIDTH: f32 = 260.;
 const SAMPLE_BODY_LIMIT: usize = 1024 * 1024;
 const BLINK: Duration = Duration::from_millis(500);
@@ -262,6 +264,11 @@ pub struct Qurir {
     /// Where cookie sessions are kept between runs (opened on first use,
     /// since it reads the key from the credential store).
     vault: Option<Arc<CookieVault>>,
+    /// The theme picker was opened from a settings row: `Some(true)` lists
+    /// only dark themes, `Some(false)` only light ones.
+    theme_only: Option<bool>,
+    /// What fits the command line so far (best first).
+    command_hints: Vec<String>,
     last: Option<LastResponse>,
     status_line: Option<StatusInfo>,
 
@@ -354,6 +361,8 @@ impl Qurir {
             vars: Vars::new(),
             clients: HashMap::new(),
             vault: None,
+            theme_only: None,
+            command_hints: Vec::new(),
             last: None,
             status_line: None,
             sending: None,

@@ -46,13 +46,22 @@ pub const ROWS: &[Row] = &[
     Row::WslDistro,
 ];
 
+/// The rows to show. With a fixed light or dark look there's one theme
+/// row; only "follow Windows" needs a theme for each.
+pub fn rows(s: &Settings) -> Vec<Row> {
+    ROWS.iter()
+        .copied()
+        .filter(|row| !matches!((row, s.theme_mode), (Row::LightTheme, ThemeMode::Dark) | (Row::DarkTheme, ThemeMode::Light)))
+        .collect()
+}
+
 /// What changing a row asks the app to do besides editing the settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Follow {
     /// Settings changed; save and re-apply them.
     Apply,
-    /// Open the theme picker.
-    PickTheme,
+    /// Open the theme picker, listing only dark (`true`) or light themes.
+    PickTheme { dark: bool },
     /// Open the command line with this text typed.
     Prompt(String),
 }
@@ -68,11 +77,13 @@ impl Row {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self, s: &Settings) -> &'static str {
+        let follow = s.theme_mode == ThemeMode::System;
         match self {
             Row::Appearance => "Appearance",
-            Row::DarkTheme => "Dark theme",
-            Row::LightTheme => "Light theme",
+            Row::DarkTheme if follow => "Theme when Windows is dark",
+            Row::LightTheme if follow => "Theme when Windows is light",
+            Row::DarkTheme | Row::LightTheme => "Theme",
             Row::Font => "Font",
             Row::FontSize => "Font size",
             Row::Vim => "Vim keys",
@@ -141,7 +152,8 @@ impl Row {
                 let i = modes.iter().position(|m| *m == s.theme_mode).unwrap_or(0);
                 s.theme_mode = modes[if forward { (i + 1) % 3 } else { (i + 2) % 3 }];
             }
-            Row::DarkTheme | Row::LightTheme => return Follow::PickTheme,
+            Row::DarkTheme => return Follow::PickTheme { dark: true },
+            Row::LightTheme => return Follow::PickTheme { dark: false },
             Row::Font => return Follow::Prompt(format!("font {}", s.editor_font)),
             Row::WslDistro => return Follow::Prompt(format!("wsl distro {}", s.wsl_distro)),
             Row::FontSize => {
@@ -193,6 +205,20 @@ mod tests {
     fn text_rows_prompt() {
         let mut s = Settings::default();
         assert_eq!(Row::Font.change(&mut s, true), Follow::Prompt("font Lilex Nerd Font Mono".into()));
-        assert_eq!(Row::DarkTheme.change(&mut s, true), Follow::PickTheme);
+        assert_eq!(Row::DarkTheme.change(&mut s, true), Follow::PickTheme { dark: true });
+        assert_eq!(Row::LightTheme.change(&mut s, true), Follow::PickTheme { dark: false });
+    }
+
+    #[test]
+    fn one_theme_row_unless_following_windows() {
+        let mut s = Settings { theme_mode: ThemeMode::Dark, ..Settings::default() };
+        let themes = |s: &Settings| rows(s).into_iter().filter(|r| matches!(r, Row::DarkTheme | Row::LightTheme)).collect::<Vec<_>>();
+        assert_eq!(themes(&s), [Row::DarkTheme]);
+        assert_eq!(Row::DarkTheme.label(&s), "Theme");
+        s.theme_mode = ThemeMode::Light;
+        assert_eq!(themes(&s), [Row::LightTheme]);
+        s.theme_mode = ThemeMode::System;
+        assert_eq!(themes(&s), [Row::DarkTheme, Row::LightTheme]);
+        assert_eq!(Row::LightTheme.label(&s), "Theme when Windows is light");
     }
 }
