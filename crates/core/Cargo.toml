@@ -17,7 +17,7 @@ shell-words = "1"
 base64 = "0.22"
 sha2 = "0.10"
 hmac = "0.12"
-md-5 = "0.10"
+md-5 = "0.11"
 hex = "0.4"
 urlencoding = "2"
 rhai = { version = "1.27", features = ["serde"] }
