@@ -7,7 +7,7 @@ license.workspace = true
 [dependencies]
 qurir-core = { path = "../core" }
 qurir-vim = { path = "../vim" }
-toml = "0.9"
+toml = "1.2"
 dirs = "6"
 log = "0.4"
 anyhow.workspace = true
