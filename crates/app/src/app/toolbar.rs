@@ -20,12 +20,18 @@ pub(super) enum Style {
 pub(super) const TOP_BAR_HEIGHT: f32 = 32.;
 
 /// The little label that appears when you hover an icon.
-struct Tip {
+pub(super) struct Tip {
     text: SharedString,
     font: SharedString,
     fg: u32,
     bg: u32,
     border: u32,
+}
+
+impl Tip {
+    pub(super) fn new(text: SharedString, font: SharedString, fg: u32, bg: u32, border: u32) -> Self {
+        Self { text, font, fg, bg, border }
+    }
 }
 
 impl Render for Tip {
@@ -158,13 +164,24 @@ impl Qurir {
                 .child(Icon::ChevronDown.draw(size - 2., t.muted)),
             )
             .child(
-                self.clickable(Style::Flat, cx, |this, _, _, _| this.open_picker(PickerKind::Environment))
-                    .text_color(rgb(t.syntax.variable))
-                    .child(Icon::Layers.draw(size, t.syntax.variable))
-                    .child(env)
-                    .child(Icon::ChevronDown.draw(size - 2., t.muted)),
+                self.clickable(Style::Flat, cx, |this, event, _, _| {
+                    let at = gpui::point(event.position.x, event.position.y + px(14.));
+                    this.open_env_menu(at);
+                })
+                .text_color(rgb(t.syntax.variable))
+                .child(Icon::Layers.draw(size, t.syntax.variable))
+                .child(env)
+                .child(Icon::ChevronDown.draw(size - 2., t.muted)),
             )
+            .child(self.icon_button(Icon::Eye, "Quick look: the variables and their values", cx, |this, event, _, _| {
+                let at = gpui::point(event.position.x, event.position.y + px(16.));
+                this.toggle_overlay(overlays::Overlay::QuickLook(at));
+            }))
             .child(div().flex_1())
+            .child(self.icon_button(Icon::Cookie, "Cookies", cx, |this, _, _, _| this.toggle_overlay(overlays::Overlay::Cookies)))
+            .child(self.icon_button(Icon::Keyboard, "Keyboard shortcuts  Ctrl-/", cx, |this, _, _, _| {
+                this.toggle_overlay(overlays::Overlay::Shortcuts)
+            }))
             .child(self.icon_button(Icon::Command, "All commands  Ctrl-Shift-P", cx, |this, _, _, _| this.open_palette()))
             .child(self.icon_button(mode_icon, mode_tip, cx, |this, _, window, _| {
                 // System → Light → Dark → System.
@@ -188,7 +205,6 @@ impl Qurir {
         let dirty = self.is_dirty();
         let sending = self.sending.is_some() || self.chain.is_some();
         let method = self.method.clone();
-        let title = self.current.clone().unwrap_or_else(|| "unsaved".into());
 
         let send = if sending {
             self.labeled(Icon::X, "Cancel", Style::Plain, cx, |this, _, _, _| {
@@ -256,7 +272,27 @@ impl Qurir {
                         )
                     })
             })
-            .child(div().max_w(px(180.)).truncate().text_color(rgb(t.muted)).child(title))
+            .child(match self.current.as_deref() {
+                // A saved request: its name, the folder dimmed.
+                Some(id) => {
+                    let (folder, name) = id.rsplit_once('/').map_or(("", id), |(f, n)| (f, n));
+                    div()
+                        .flex()
+                        .max_w(px(220.))
+                        .min_w(px(0.))
+                        .when(!folder.is_empty(), |d| {
+                            d.child(div().min_w(px(0.)).truncate().text_color(rgb(t.border)).child(format!("{folder}/")))
+                        })
+                        .child(div().truncate().text_color(rgb(t.muted)).child(name.to_string()))
+                        .into_any_element()
+                }
+                // A new request: an icon says it isn't saved anywhere yet.
+                None => self
+                    .icon_button(Icon::CircleDashed, "Not saved yet: click (or Ctrl-S) to name and save it", cx, |this, _, window, cx| {
+                        this.run_command("w", window, cx)
+                    })
+                    .into_any_element(),
+            })
             .child(send)
             .child(save)
     }

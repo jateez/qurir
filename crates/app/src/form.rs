@@ -10,9 +10,23 @@
 //! The body's type (`json`, `form-urlencoded`, `multipart-form`, ...) decides
 //! whether the body text is sent as is or read as form fields.
 
-use qurir_core::model::{Body, BodyData, FormField, HttpSpec, KeyValue};
+use qurir_core::model::{AuthConfig, AuthSpec, Body, BodyData, FormField, HttpSpec, KeyValue};
 
 pub const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+
+/// Auth types: the stored name and what the Auth tab's dropdown says.
+pub const AUTH_TYPES: &[(&str, &str)] =
+    &[("inherit", "Inherit from folder"), ("none", "No auth"), ("bearer", "Bearer token"), ("basic", "Basic auth"), ("apikey", "API key")];
+
+/// The rows an auth type's table has, in order.
+pub fn auth_fields(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "bearer" => &["token"],
+        "basic" => &["username", "password"],
+        "apikey" => &["key", "value", "add to"],
+        _ => &[],
+    }
+}
 
 pub fn is_method(word: &str) -> bool {
     METHODS.contains(&word.to_ascii_uppercase().as_str())
@@ -27,6 +41,10 @@ pub struct RequestText {
     pub body: String,
     /// The body type; `None` means guess from the text.
     pub body_kind: Option<String>,
+    /// One of [`AUTH_TYPES`]; empty means `inherit`.
+    pub auth_kind: String,
+    /// The auth's fields, one `name: value` per line.
+    pub auth: String,
 }
 
 impl RequestText {
@@ -42,6 +60,8 @@ impl RequestText {
             params: pairs_text(&http.params, "="),
             body,
             body_kind: http.body.as_ref().map(|b| b.kind.clone()),
+            auth_kind: auth_kind(http.auth.as_ref()).to_string(),
+            auth: auth_text(http.auth.as_ref()),
         }
     }
 
@@ -54,7 +74,76 @@ impl RequestText {
         http.headers = parse_pairs(&self.headers, ':');
         http.params = parse_pairs(&self.params, '=');
         http.body = body_from_text(self.body_kind.as_deref(), http.body.take(), &self.body);
+        http.auth = auth_from_text(&self.auth_kind, &self.auth, http.auth.take());
     }
+}
+
+fn auth_kind(auth: Option<&AuthSpec>) -> &'static str {
+    match auth {
+        None => "inherit",
+        Some(AuthSpec::Mode(m)) if m == "none" => "none",
+        Some(AuthSpec::Mode(_)) => "inherit",
+        Some(AuthSpec::Config(c)) => match c {
+            AuthConfig::None => "none",
+            AuthConfig::Inherit => "inherit",
+            AuthConfig::Bearer { .. } => "bearer",
+            AuthConfig::Basic { .. } => "basic",
+            AuthConfig::ApiKey { .. } => "apikey",
+        },
+    }
+}
+
+fn auth_text(auth: Option<&AuthSpec>) -> String {
+    let rows: Vec<(&str, &str)> = match auth {
+        Some(AuthSpec::Config(AuthConfig::Bearer { token })) => vec![("token", token)],
+        Some(AuthSpec::Config(AuthConfig::Basic { username, password })) => vec![("username", username), ("password", password)],
+        Some(AuthSpec::Config(AuthConfig::ApiKey { key, value, placement })) => {
+            vec![("key", key), ("value", value), ("add to", placement.as_deref().unwrap_or("header"))]
+        }
+        _ => Vec::new(),
+    };
+    rows.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("\n")
+}
+
+/// The auth for a type and its fields. Unchanged auth is kept exactly as
+/// stored (`auth: inherit` stays a bare word, a missing one stays missing).
+fn auth_from_text(kind: &str, text: &str, old: Option<AuthSpec>) -> Option<AuthSpec> {
+    let kind = if kind.is_empty() { "inherit" } else { kind };
+    if auth_kind(old.as_ref()) == kind && auth_text(old.as_ref()) == text {
+        return old;
+    }
+    let fields = parse_pairs(text, ':');
+    let get = |name: &str| fields.iter().find(|kv| kv.name.eq_ignore_ascii_case(name) && !kv.disabled).map(|kv| kv.value.clone());
+    let field = |name: &str| get(name).unwrap_or_default();
+    let config = match kind {
+        "none" => AuthConfig::None,
+        "bearer" => AuthConfig::Bearer { token: field("token") },
+        "basic" => AuthConfig::Basic { username: field("username"), password: field("password") },
+        "apikey" => AuthConfig::ApiKey {
+            key: field("key"),
+            value: field("value"),
+            placement: get("add to").filter(|p| p.eq_ignore_ascii_case("query")).map(|_| "query".to_string()),
+        },
+        _ => return None,
+    };
+    Some(AuthSpec::Config(config))
+}
+
+/// A blank form for an auth type, keeping values the old one shares
+/// (switching Bearer → API key keeps nothing; Basic → Basic keeps all).
+pub fn auth_template(kind: &str, old_text: &str) -> String {
+    let old = parse_pairs(old_text, ':');
+    auth_fields(kind)
+        .iter()
+        .map(|name| {
+            let value = old.iter().find(|kv| kv.name == *name).map(|kv| kv.value.as_str()).unwrap_or(match *name {
+                "add to" => "header",
+                _ => "",
+            });
+            format!("{name}: {value}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// `POST https://x` → `("POST", "https://x")`; no method means GET.
@@ -200,6 +289,43 @@ mod tests {
         // And back to text: the same lines are sent as is.
         RequestText { body: "a=1".into(), body_kind: Some("text".into()), ..Default::default() }.apply_to(&mut http);
         assert_eq!(http.body.unwrap().text(), "a=1");
+    }
+
+    #[test]
+    fn auth_round_trips_and_edits() {
+        // Missing auth stays missing; a bare `inherit` stays a bare word.
+        for auth in [None, Some(AuthSpec::Mode("inherit".into()))] {
+            let mut http = HttpSpec { auth: auth.clone(), ..Default::default() };
+            let text = RequestText::from_spec(&http);
+            assert_eq!(text.auth_kind, "inherit");
+            text.apply_to(&mut http);
+            assert_eq!(http.auth, auth);
+        }
+
+        let mut http = HttpSpec::default();
+        let mut text = RequestText::from_spec(&http);
+        text.auth_kind = "bearer".into();
+        text.auth = auth_template("bearer", "");
+        assert_eq!(text.auth, "token: ");
+        text.auth = "token: {{token}}".into();
+        text.apply_to(&mut http);
+        assert_eq!(http.auth, Some(AuthSpec::Config(AuthConfig::Bearer { token: "{{token}}".into() })));
+        assert_eq!(RequestText::from_spec(&http).auth, "token: {{token}}");
+
+        let mut text = RequestText::from_spec(&http);
+        text.auth_kind = "apikey".into();
+        text.auth = "key: X-Api-Key\nvalue: {{key}}\nadd to: query".into();
+        text.apply_to(&mut http);
+        assert_eq!(
+            http.auth,
+            Some(AuthSpec::Config(AuthConfig::ApiKey {
+                key: "X-Api-Key".into(),
+                value: "{{key}}".into(),
+                placement: Some("query".into())
+            }))
+        );
+        assert_eq!(auth_template("apikey", ""), "key: \nvalue: \nadd to: header");
+        assert_eq!(auth_template("basic", "username: me\npassword: pw"), "username: me\npassword: pw");
     }
 
     #[test]

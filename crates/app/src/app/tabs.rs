@@ -1,0 +1,343 @@
+//! Tabs: several requests open at once, each keeping its unsaved edits and
+//! its last response.
+//!
+//! Only the active tab lives in the editors. Switching away stashes its
+//! response (unsaved edits already go to `drafts`, or to the tab itself
+//! for a request that was never saved). Memory stays bounded: at most
+//! [`MAX_TABS`] tabs, and a stashed response bigger than
+//! [`MAX_STASHED_RESPONSE`] is dropped (send again to see it).
+
+use super::*;
+
+pub(super) const MAX_TABS: usize = 20;
+const MAX_CLOSED: usize = 20;
+/// Response text kept for a tab in the background.
+const MAX_STASHED_RESPONSE: usize = 2 * 1024 * 1024;
+
+#[derive(Default)]
+pub(super) struct OpenTab {
+    /// `None` for a request not saved yet.
+    pub id: Option<String>,
+    /// A never-saved request's text while another tab is active.
+    pub draft: Option<RequestText>,
+    pub view: Option<ResponseView>,
+}
+
+/// The response panes of a tab in the background.
+pub(super) struct ResponseView {
+    text: String,
+    language: Language,
+    headers: String,
+    status: Option<StatusInfo>,
+    last: Option<LastResponse>,
+}
+
+impl Qurir {
+    /// After `current` changes in place (open, save, rename), the active
+    /// tab follows it.
+    pub(super) fn sync_active_tab(&mut self) {
+        let current = self.current.clone();
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.id = current;
+        }
+    }
+
+    /// Open a request in its tab: the one it already has, or a new one.
+    /// `None` opens a blank new request.
+    pub(super) fn open_in_tab(&mut self, id: Option<String>) {
+        self.closing_tab = None;
+        if let Some(i) = id.as_ref().and_then(|id| self.tabs.iter().position(|t| t.id.as_ref() == Some(id))) {
+            return self.switch_tab(i);
+        }
+        // A blank, untouched tab is reused rather than left behind.
+        let blank = self.tabs.get(self.active_tab).is_some_and(|t| t.id.is_none()) && !self.is_dirty();
+        if !blank {
+            self.stash_active();
+            self.tabs.insert(self.active_tab + 1, OpenTab::default());
+            self.active_tab += 1;
+            self.trim_tabs();
+        }
+        self.open_request(id);
+        self.clear_response();
+    }
+
+    pub(super) fn switch_tab(&mut self, index: usize) {
+        self.closing_tab = None;
+        if index == self.active_tab || index >= self.tabs.len() {
+            return;
+        }
+        self.stash_active();
+        self.active_tab = index;
+        self.load_active();
+    }
+
+    /// Ctrl-Tab / Ctrl-Shift-Tab.
+    pub(super) fn cycle_tab(&mut self, forward: bool) {
+        let len = self.tabs.len();
+        if len > 1 {
+            let next = if forward { (self.active_tab + 1) % len } else { (self.active_tab + len - 1) % len };
+            self.switch_tab(next);
+        }
+    }
+
+    /// Close a tab. One with unsaved changes asks first: closing it again
+    /// drops them.
+    pub(super) fn close_tab(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get(index) else { return };
+        let dirty = if index == self.active_tab {
+            self.is_dirty()
+        } else {
+            tab.draft.is_some() || tab.id.as_ref().is_some_and(|id| self.drafts.contains_key(id))
+        };
+        if dirty && self.closing_tab != Some(index) {
+            self.closing_tab = Some(index);
+            let name = tab.id.clone().unwrap_or_else(|| "this new request".into());
+            return self.info(format!("{name} has unsaved changes. Close it again to drop them, or Ctrl-S to keep them"));
+        }
+        self.closing_tab = None;
+        let tab = self.tabs.remove(index);
+        if let Some(id) = &tab.id {
+            self.drafts.remove(id);
+        }
+        self.closed_tabs.push(tab.id);
+        if self.closed_tabs.len() > MAX_CLOSED {
+            self.closed_tabs.remove(0);
+        }
+        if self.tabs.is_empty() {
+            self.tabs.push(OpenTab::default());
+            self.active_tab = 0;
+            // Nothing to compare with any more: start clean.
+            self.current = None;
+            self.load_active();
+        } else if index == self.active_tab {
+            self.active_tab = index.min(self.tabs.len() - 1);
+            // The closed tab's text is not kept anywhere.
+            self.current = None;
+            self.load_active();
+        } else if index < self.active_tab {
+            self.active_tab -= 1;
+        }
+    }
+
+    /// Ctrl-Shift-T: the last closed tab, if its request still exists.
+    pub(super) fn reopen_tab(&mut self) {
+        while let Some(id) = self.closed_tabs.pop() {
+            match id {
+                Some(id) if self.workspace.request(&id).is_some() => return self.open_in_tab(Some(id)),
+                Some(_) => continue,
+                None => return self.open_in_tab(None),
+            }
+        }
+        self.info("No closed tabs");
+    }
+
+    /// A request was deleted or renamed: tabs follow.
+    pub(super) fn retarget_tabs(&mut self, old: &str, new: Option<&str>) {
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            if tab.id.as_deref() == Some(old) && i != self.active_tab {
+                tab.id = new.map(str::to_string);
+                if new.is_none() {
+                    tab.view = None;
+                }
+            }
+        }
+        if new.is_none() {
+            // Tabs of a deleted request close (the active one has already
+            // moved to a neighbour).
+            let active = self.tabs.get(self.active_tab).map(|t| t.id.clone());
+            self.tabs.retain(|t| t.id.is_some() || t.draft.is_some());
+            if self.tabs.is_empty() {
+                self.tabs.push(OpenTab::default());
+            }
+            self.active_tab = active.and_then(|a| self.tabs.iter().position(|t| t.id == a)).unwrap_or(0);
+        }
+    }
+
+    /// Put the active tab's response (and a new request's text) aside.
+    fn stash_active(&mut self) {
+        let unsaved = self.current.is_none() && self.is_dirty();
+        let draft = unsaved.then(|| self.current_text());
+        let view = self.take_response();
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.draft = draft;
+            tab.view = view;
+        }
+    }
+
+    /// Bring the active tab into the editors.
+    fn load_active(&mut self) {
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return };
+        let (id, draft, view) = (tab.id.clone(), tab.draft.take(), tab.view.take());
+        self.open_request(id);
+        if let Some(draft) = draft {
+            self.show_request_text(&draft);
+        }
+        match view {
+            Some(view) => self.put_response(view),
+            None => self.clear_response(),
+        }
+    }
+
+    /// The response panes as they are, emptied. Big responses aren't kept.
+    fn take_response(&mut self) -> Option<ResponseView> {
+        let shown = self.last.is_some() || self.status_line.is_some();
+        let text = self.response.text();
+        if !shown || text.len() > MAX_STASHED_RESPONSE {
+            self.clear_response();
+            return None;
+        }
+        let view = ResponseView {
+            text,
+            language: self.response.language,
+            headers: self.response_headers.text(),
+            status: self.status_line.take(),
+            // A spilled (huge) body stays only while its tab is active.
+            last: self.last.take().filter(|l| l.response.bytes().is_some()),
+        };
+        self.clear_response();
+        Some(view)
+    }
+
+    fn put_response(&mut self, view: ResponseView) {
+        self.response.editor.set_text(&view.text);
+        self.response.language = view.language;
+        self.response_headers.editor.set_text(&view.headers);
+        self.status_line = view.status;
+        self.last = view.last;
+    }
+
+    pub(super) fn clear_response(&mut self) {
+        self.response.editor.set_text("");
+        self.response.language = Language::Plain;
+        self.response_headers.editor.set_text("");
+        self.status_line = None;
+        self.last = None;
+        self.find = None;
+    }
+
+    /// Over the limit: close the oldest tab that has nothing unsaved.
+    fn trim_tabs(&mut self) {
+        while self.tabs.len() > MAX_TABS {
+            let active = self.active_tab;
+            let clean = (0..self.tabs.len()).find(|&i| {
+                let t = &self.tabs[i];
+                i != active && t.draft.is_none() && !t.id.as_ref().is_some_and(|id| self.drafts.contains_key(id))
+            });
+            let Some(i) = clean else { break };
+            self.tabs.remove(i);
+            if i < self.active_tab {
+                self.active_tab -= 1;
+            }
+        }
+    }
+
+    /// The strip above the request bar.
+    pub(super) fn render_tab_strip(&self, cx: &mut Context<Self>) -> Div {
+        let t = &self.theme;
+        let size = self.settings.ui_font_size;
+        let tabs = self.tabs.iter().enumerate().map(|(i, tab)| {
+            let active = i == self.active_tab;
+            let entry = tab.id.as_deref().and_then(|id| self.workspace.request(id));
+            let method = if active {
+                self.method.clone()
+            } else {
+                entry.and_then(|e| e.file.http.as_ref().map(|h| h.method.clone())).unwrap_or_else(|| "GET".into())
+            };
+            let name = match &tab.id {
+                Some(id) => id.rsplit('/').next().unwrap_or(id).to_string(),
+                None => "New request".into(),
+            };
+            let dirty = if active {
+                self.is_dirty()
+            } else {
+                tab.draft.is_some() || tab.id.as_ref().is_some_and(|id| self.drafts.contains_key(id))
+            };
+            div()
+                .id(("tab", i))
+                .group("tab")
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h_full()
+                .pl(px(10.))
+                .pr(px(4.))
+                .max_w(px(220.))
+                .flex_shrink_0()
+                .border_r_1()
+                .border_color(rgb(t.border))
+                .relative()
+                // The active tab: the editor's background and an accent line on top.
+                .when(active, |d| d.bg(rgb(t.bg)).child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(rgb(t.accent))))
+                .when(!active, |d| d.hover(|d| d.bg(rgb(t.surface))))
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.switch_tab(i);
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.close_tab(i);
+                        cx.notify();
+                    }),
+                )
+                .child(div().flex_shrink_0().text_size(px(size - 3.)).text_color(rgb(t.method_color(&method))).child(short_method(&method)))
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_color(rgb(if active { t.fg } else { t.muted }))
+                        .when(tab.id.is_none(), |d| d.italic())
+                        .child(name),
+                )
+                // A dot for unsaved changes; on hover (or the active tab) a close button.
+                .child(
+                    div()
+                        .size(px(size))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(3.))
+                        .hover(|d| d.bg(rgb(t.selection)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(i);
+                                cx.notify();
+                            }),
+                        )
+                        .child(if dirty {
+                            div().size(px(7.)).rounded_full().bg(rgb(t.warning)).into_any_element()
+                        } else {
+                            div()
+                                .when(!active, |d| d.opacity(0.).group_hover("tab", |s| s.opacity(1.)))
+                                .child(Icon::X.draw(size - 3., t.muted))
+                                .into_any_element()
+                        }),
+                )
+        });
+        div()
+            .h(px(TAB_STRIP_HEIGHT))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .bg(rgb(t.panel))
+            .border_b_1()
+            .border_color(rgb(t.border))
+            .overflow_hidden()
+            .children(tabs)
+            .child(self.icon_button(Icon::Plus, "New tab  Ctrl-T", cx, |this, _, _, _| {
+                this.open_in_tab(None);
+                this.move_pane(Pane::Url);
+            }))
+    }
+}
+
+pub(super) const TAB_STRIP_HEIGHT: f32 = 30.;

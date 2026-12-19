@@ -5,7 +5,10 @@ use std::collections::{HashMap, VecDeque};
 use crate::buffer::{Buffer, Edit, Pos};
 use crate::complete::{self, Completion};
 
+mod find;
 mod plain;
+
+pub use find::MATCH_LIMIT;
 
 /// Caps that keep memory and work bounded no matter what is typed.
 const UNDO_LIMIT: usize = 200;

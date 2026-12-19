@@ -1,4 +1,4 @@
-//! qurir: a local, keyboard-first API client.
+//! Qurir: a local, offline API client.
 //!
 //! `qurir [workspace-folder]` opens a workspace (Windows or WSL path);
 //! without one it reopens the last workspace where you left off.
@@ -8,6 +8,7 @@
 
 mod app;
 mod cmdline;
+mod env_text;
 mod form;
 mod icons;
 mod keys;
@@ -42,7 +43,7 @@ fn main() {
         let window_bounds = if session.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) };
         let options = WindowOptions {
             window_bounds: Some(window_bounds),
-            titlebar: Some(TitlebarOptions { title: Some("qurir".into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some("Qurir".into()), ..Default::default() }),
             ..Default::default()
         };
         cx.open_window(options, move |window, cx| cx.new(|cx| app::Qurir::new(open, settings, problem, session, window, cx)))

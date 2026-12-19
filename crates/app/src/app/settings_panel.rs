@@ -36,6 +36,9 @@ impl Qurir {
             }
             _ => None,
         };
+        if let Some(now) = self.settings_row {
+            self.settings_scroll.scroll_to_item(settings_child_index(now));
+        }
         let Some(forward) = change else { return };
         self.change_setting(row, forward, window, cx);
     }
@@ -55,13 +58,15 @@ impl Qurir {
     /// Save and use the current settings right away.
     pub(super) fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_settings();
-        self.clients.clear();
+        self.refresh_clients();
         self.apply_theme(window.appearance());
         self.configure_editors();
         self.wake_cursor(cx);
     }
 
-    pub(super) fn render_settings(&self, cx: &mut Context<Self>) -> Option<Div> {
+    /// The rows scroll when the window is too short for all of them, and the
+    /// selected row is kept in view.
+    pub(super) fn render_settings(&self, window_height: f32, cx: &mut Context<Self>) -> Option<Div> {
         let selected = self.settings_row?;
         let t = &self.theme;
         let s = &self.settings;
@@ -129,9 +134,25 @@ impl Qurir {
                     .flex()
                     .flex_col()
                     .child(div().px(px(14.)).pb(px(6.)).text_color(rgb(t.fg)).child("Settings"))
-                    .children(rows)
+                    .child(
+                        div()
+                            .id("settings-rows")
+                            .flex()
+                            .flex_col()
+                            .max_h(px((window_height - 180.).max(120.)))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.settings_scroll)
+                            .children(rows),
+                    )
                     .child(div().px(px(14.)).pt(px(10.)).text_color(rgb(t.muted)).child(footer)),
             ),
         )
     }
+}
+
+/// Where a settings row sits among the drawn children (section titles
+/// take a child each).
+fn settings_child_index(row: usize) -> usize {
+    let sections = settings_view::ROWS[..=row].iter().filter(|r| r.section().is_some()).count();
+    row + sections
 }

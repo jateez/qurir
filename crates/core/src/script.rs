@@ -248,6 +248,7 @@ mod tests {
             headers: vec![],
             body: ResponseBody::Memory(br#"{"data":{"token":"abc","n":3}}"#.to_vec()),
             elapsed: Default::default(),
+            waiting: Default::default(),
             final_url: String::new(),
         };
         let mut vars = Vars::new();

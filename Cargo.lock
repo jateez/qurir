@@ -4450,6 +4450,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "cookie_store",
  "hex",
  "hmac 0.12.1",
  "keyring",

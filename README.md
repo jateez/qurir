@@ -1,6 +1,6 @@
-<img src="crates/app/assets/brand/qurir-256.png" width="96" alt="qurir">
+<img src="crates/app/assets/brand/qurir-256.png" width="96" alt="Qurir">
 
-# qurir
+# Qurir
 
 A small, offline API client. Native Windows app written in Rust with
 [GPUI](https://gpui.rs). Use it with the mouse like any app, or turn on vim keys

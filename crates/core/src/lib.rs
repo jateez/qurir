@@ -15,6 +15,7 @@ pub mod env;
 pub mod highlight;
 pub mod history;
 pub mod http;
+pub mod json_at;
 pub mod model;
 pub mod postman;
 pub mod pretty;

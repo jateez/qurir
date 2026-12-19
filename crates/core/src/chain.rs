@@ -149,6 +149,7 @@ mod tests {
             headers: headers.into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
             body: ResponseBody::Memory(body.as_bytes().to_vec()),
             elapsed: Duration::ZERO,
+            waiting: Duration::ZERO,
             final_url: String::new(),
         }
     }

@@ -267,6 +267,31 @@ impl Workspace {
         Ok(())
     }
 
+    /// Drag and drop: move a request into `folder` (`""` is the top level),
+    /// just before `before` (or last). Renumbers `seq` in that folder,
+    /// writing only the files whose position changed. Returns the new id.
+    pub fn move_request(&mut self, id: &str, folder: &str, before: Option<&str>) -> Result<String> {
+        let name = id.rsplit('/').next().unwrap_or(id);
+        let new_id = if folder.is_empty() { name.to_string() } else { format!("{folder}/{name}") };
+        if new_id != id {
+            self.rename_request(id, &new_id)?;
+        }
+        let mut order: Vec<String> =
+            self.requests.iter().filter(|r| r.folder() == folder && r.id != new_id).map(|r| r.id.clone()).collect();
+        let at = before.and_then(|b| order.iter().position(|r| r == b)).unwrap_or(order.len());
+        order.insert(at, new_id.clone());
+        for (n, rid) in order.iter().enumerate() {
+            let seq = Some(n as f64 + 1.0);
+            let Some(entry) = self.requests.iter_mut().find(|r| &r.id == rid) else { continue };
+            if entry.file.info.seq != seq {
+                entry.file.info.seq = seq;
+                write_yaml(&entry.path, &entry.file)?;
+            }
+        }
+        sort_requests(&mut self.requests);
+        Ok(new_id)
+    }
+
     /// Delete a request's file. Folders it leaves empty stay on disk.
     pub fn delete_request(&mut self, id: &str) -> Result<()> {
         let index = self.requests.iter().position(|r| r.id == id).with_context(|| format!("no request {id}"))?;
@@ -473,5 +498,37 @@ mod tests {
         let mut ws = Workspace::create(dir.path(), "t").unwrap();
         assert!(ws.save_request("../escape", ItemFile::default()).is_err());
         assert!(ws.save_request("auth/login", ItemFile::default()).is_ok());
+    }
+
+    #[test]
+    fn drag_and_drop_moves_and_orders() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ws = Workspace::create(dir.path(), "t").unwrap();
+        let http = || ItemFile {
+            info: crate::model::Info { kind: "http".into(), ..Default::default() },
+            http: Some(Default::default()),
+            ..Default::default()
+        };
+        for id in ["auth/login", "auth/logout", "users/list", "health"] {
+            ws.save_request(id, http()).unwrap();
+        }
+        let ids = |ws: &Workspace| ws.requests.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+
+        // Into another folder, before a request there.
+        assert_eq!(ws.move_request("users/list", "auth", Some("auth/logout")).unwrap(), "auth/list");
+        assert_eq!(ids(&ws), ["health", "auth/login", "auth/list", "auth/logout"]);
+        // Within a folder, to the top; then out to the top level, last.
+        ws.move_request("auth/logout", "auth", Some("auth/login")).unwrap();
+        assert_eq!(ids(&ws), ["health", "auth/logout", "auth/login", "auth/list"]);
+        assert_eq!(ws.move_request("auth/list", "", None).unwrap(), "list");
+        assert_eq!(ids(&ws), ["health", "list", "auth/logout", "auth/login"]);
+
+        // The order is on disk: it survives a reload.
+        let again = Workspace::load(dir.path()).unwrap();
+        assert_eq!(ids(&again), ids(&ws));
+        // A name already taken in the target folder is refused, nothing moved.
+        ws.save_request("auth/health", ItemFile::default()).unwrap();
+        assert!(ws.move_request("health", "auth", None).is_err());
+        assert!(ws.request("health").is_some());
     }
 }

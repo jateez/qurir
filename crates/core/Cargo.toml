@@ -23,6 +23,8 @@ urlencoding = "2"
 rhai = { version = "1.27", features = ["serde"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 tempfile = "3"
+# The cookie jar under reqwest's, used directly so cookies can be listed and removed.
+cookie_store = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "native-tls", "multipart", "cookies", "gzip", "charset", "http2"] }
 
 [target.'cfg(windows)'.dependencies]

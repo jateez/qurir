@@ -17,6 +17,8 @@ pub struct Session {
     /// The workspace the rest belongs to; ignored for any other.
     pub workspace: Option<PathBuf>,
     pub request: Option<String>,
+    /// Open tabs, left to right (saved requests only).
+    pub tabs: Vec<String>,
     pub environment: Option<String>,
     /// `sidebar`, `url`, `request` or `response`.
     pub pane: String,

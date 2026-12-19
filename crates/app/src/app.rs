@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context as _, Result};
 use gpui::{
     div, prelude::*, px, rgb, App, ClipboardItem, Context, Div, FocusHandle, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ScrollEvent, SharedString, StyledText, Subscription, Task, Window, WindowAppearance,
+    MouseMoveEvent, ScrollEvent, SharedString, Stateful, StyledText, Subscription, Task, Window, WindowAppearance,
 };
 use qurir_core::chain::{self, StepResult};
 use qurir_core::highlight::Language;
@@ -37,7 +37,7 @@ use crate::cmdline::{Action, Candidates, CommandLine, Target};
 use crate::form::{parse_url_line, RequestText};
 use crate::icons::Icon;
 use crate::keys::to_key_press;
-use crate::pane::{Look, TextPane};
+use crate::pane::{Look, Table, TableHit, TextPane};
 use crate::paths::{self, PathStyle};
 use crate::picker::{Picker, PickerItem, PickerKind};
 use crate::session::Session;
@@ -75,6 +75,8 @@ enum Pane {
     Url,
     Request,
     Response,
+    /// The environment editor window.
+    Env,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +84,24 @@ enum RequestTab {
     Body,
     Headers,
     Params,
+    Auth,
+}
+
+impl RequestTab {
+    const ALL: [RequestTab; 4] = [RequestTab::Body, RequestTab::Headers, RequestTab::Params, RequestTab::Auth];
+
+    fn index(self) -> usize {
+        Self::ALL.iter().position(|t| *t == self).unwrap_or(0)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            RequestTab::Body => "body",
+            RequestTab::Headers => "headers",
+            RequestTab::Params => "params",
+            RequestTab::Auth => "auth",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +133,30 @@ struct Shown {
 struct LastResponse {
     response: Response,
     sent: HttpSpec,
+}
+
+/// What the response bar shows: a coloured status, then time and size.
+#[derive(Debug, Clone, PartialEq)]
+struct StatusInfo {
+    code: u16,
+    /// `200 OK`, `Chain login · 2/3 ok`.
+    label: String,
+    /// Total time and the wait for the first byte.
+    timing: Option<(Duration, Duration)>,
+    size: Option<u64>,
+    /// Where it came from: `sample "x"`, `from history`, `pasted`.
+    note: Option<String>,
+}
+
+impl StatusInfo {
+    fn new(code: u16, label: impl Into<String>) -> Self {
+        Self { code, label: label.into(), timing: None, size: None, note: None }
+    }
+
+    fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
 }
 
 /// A chain running in the background. Dropping it drops the task that
@@ -169,7 +213,7 @@ pub struct Qurir {
     /// The current request's body type, as :body set it or as saved.
     body_kind: Option<String>,
     /// Editor versions and whether they differed from `saved_text`.
-    dirty_cache: Cell<Option<([u64; 4], bool)>>,
+    dirty_cache: Cell<Option<([u64; 5], bool)>>,
     /// Unsaved edits of requests you switched away from.
     drafts: HashMap<String, RequestText>,
 
@@ -179,6 +223,10 @@ pub struct Qurir {
     params: TextPane,
     response: TextPane,
     response_headers: TextPane,
+    /// The auth fields, as `name: value` lines (a fixed table).
+    auth: TextPane,
+    /// One of `form::AUTH_TYPES`.
+    auth_kind: String,
     pane: Pane,
     request_tab: RequestTab,
     response_tab: ResponseTab,
@@ -189,12 +237,29 @@ pub struct Qurir {
     collapsed: HashSet<String>,
     /// An open dropdown or right-click menu.
     menu: Option<menus::PopupMenu>,
+    env_editor: Option<env_editor::EnvEditor>,
+    settings_scroll: gpui::ScrollHandle,
+    /// Ctrl-F / Ctrl-H.
+    find: Option<find_bar::FindBar>,
+    /// The `{{variable}}` under the mouse, and where to show its value.
+    hover: Option<(String, gpui::Point<gpui::Pixels>)>,
+    /// Open requests, left to right; the active one is in the editors.
+    tabs: Vec<tabs::OpenTab>,
+    active_tab: usize,
+    /// Closed tabs, newest last, for Ctrl-Shift-T.
+    closed_tabs: Vec<Option<String>>,
+    /// A tab with unsaved changes asked to close once.
+    closing_tab: Option<usize>,
+    /// The shortcut sheet, the environment quick look or the cookies.
+    overlay: Option<overlays::Overlay>,
+    /// A value picked from the response, waiting for a variable name.
+    pending_var: Option<String>,
 
     environment: Option<String>,
     vars: Vars,
     clients: HashMap<String, Arc<HttpClient>>,
     last: Option<LastResponse>,
-    status_line: Option<(u16, String)>,
+    status_line: Option<StatusInfo>,
 
     sending: Option<Task<()>>,
     send_started: Option<Instant>,
@@ -261,6 +326,8 @@ impl Qurir {
             params: TextPane::new("", Language::Plain),
             response: TextPane::read_only("", Language::Plain),
             response_headers: TextPane::read_only("", Language::Plain),
+            auth: TextPane::new("", Language::Plain),
+            auth_kind: "inherit".into(),
             pane: Pane::Url,
             request_tab: RequestTab::Body,
             response_tab: ResponseTab::Body,
@@ -269,6 +336,16 @@ impl Qurir {
             sidebar_top: 0,
             collapsed: HashSet::new(),
             menu: None,
+            env_editor: None,
+            settings_scroll: gpui::ScrollHandle::new(),
+            find: None,
+            hover: None,
+            tabs: vec![tabs::OpenTab::default()],
+            active_tab: 0,
+            closed_tabs: Vec::new(),
+            closing_tab: None,
+            overlay: None,
+            pending_var: None,
             environment: None,
             vars: Vars::new(),
             clients: HashMap::new(),
@@ -340,12 +417,21 @@ impl Qurir {
     fn configure_editors(&mut self) {
         let auto = self.settings.auto_complete;
         let vim = self.settings.vim;
-        for pane in [&mut self.url, &mut self.body, &mut self.headers, &mut self.params, &mut self.response, &mut self.response_headers] {
+        for pane in [
+            &mut self.url,
+            &mut self.body,
+            &mut self.headers,
+            &mut self.params,
+            &mut self.auth,
+            &mut self.response,
+            &mut self.response_headers,
+        ] {
             pane.editor.set_modal(vim);
         }
-        for pane in [&mut self.url, &mut self.body, &mut self.headers, &mut self.params] {
+        for pane in [&mut self.url, &mut self.body, &mut self.headers, &mut self.params, &mut self.auth] {
             pane.editor.set_auto_complete(auto);
         }
+        self.refresh_tables();
         for pane in [&mut self.body, &mut self.headers, &mut self.params, &mut self.response, &mut self.response_headers] {
             pane.wrap = self.settings.wrap;
         }
@@ -363,8 +449,24 @@ impl Qurir {
         header_words.extend(COMMON_HEADERS.iter().map(|h| h.to_string()));
         self.url.editor.set_completion_words(vars.clone());
         self.body.editor.set_completion_words(vars.clone());
-        self.params.editor.set_completion_words(vars);
+        self.params.editor.set_completion_words(vars.clone());
+        self.auth.editor.set_completion_words(vars);
         self.headers.editor.set_completion_words(header_words);
+    }
+
+    /// Headers, params, form bodies and auth as key/value tables, unless
+    /// "bulk edit" (plain text) is on. Auth is always a table.
+    fn refresh_tables(&mut self) {
+        let on = self.settings.kv_table;
+        let table =
+            |separator, name_title, value_title, add_hint| Table { separator, fixed_names: false, name_title, value_title, add_hint };
+        self.headers.table = on.then(|| table(':', "Header", "Value", "Add a header"));
+        self.params.table = on.then(|| table('=', "Parameter", "Value", "Add a query parameter"));
+        let form = self.body_kind.as_deref().is_some_and(crate::form::is_form);
+        let file_hint =
+            if self.body_kind.as_deref() == Some("multipart-form") { "Add a field  (value @path uploads a file)" } else { "Add a field" };
+        self.body.table = (on && form).then(|| table('=', "Field", "Value", file_hint));
+        self.auth.table = Some(Table { separator: ':', fixed_names: true, name_title: "Field", value_title: "Value", add_hint: "" });
     }
 
     fn open_workspace(&mut self, root: &Path) -> Result<()> {
@@ -375,6 +477,10 @@ impl Qurir {
         self.has_scripts = has_rhai_scripts(&workspace);
         self.workspace = Arc::new(workspace);
         self.drafts.clear();
+        self.tabs = vec![tabs::OpenTab::default()];
+        self.active_tab = 0;
+        self.closed_tabs.clear();
+        self.closing_tab = None;
         self.clients.clear();
         self.sidebar_index = 0;
         self.select_environment(None);
@@ -418,12 +524,14 @@ impl Qurir {
         self.show_request_text(&shown);
         self.set_saved(saved);
         self.pending_sample = None;
+        self.hover = None;
         if let Some(id) = &id {
             if let Some(i) = self.workspace.requests.iter().position(|r| &r.id == id) {
                 self.sidebar_index = i;
             }
         }
         self.current = id;
+        self.sync_active_tab();
     }
 
     /// Put a request's text in the editors and the method button.
@@ -436,6 +544,9 @@ impl Qurir {
         self.body.language = body_language(self.body_kind.as_deref());
         self.headers.editor.set_text(&text.headers);
         self.params.editor.set_text(&text.params);
+        self.auth_kind = if text.auth_kind.is_empty() { "inherit".into() } else { text.auth_kind.clone() };
+        self.auth.editor.set_text(&text.auth);
+        self.refresh_tables();
     }
 
     /// After a save: only the URL bar changes, and only if a method typed in
@@ -467,23 +578,25 @@ impl Qurir {
             params: self.params.text(),
             body: self.body.text(),
             body_kind: self.body_kind.clone(),
+            auth_kind: self.auth_kind.clone(),
+            auth: self.auth.text(),
         }
     }
 
     /// Unsaved edits? Asked on every frame, so it compares in place (no
     /// copies) and only after an edit; otherwise the last answer is reused.
     fn is_dirty(&self) -> bool {
-        if self.body_kind != self.saved_text.body_kind || self.method != self.saved_method {
+        if self.body_kind != self.saved_text.body_kind || self.method != self.saved_method || self.auth_kind != self.saved_text.auth_kind {
             return true;
         }
-        let editors = [&self.url, &self.headers, &self.params, &self.body];
+        let editors = [&self.url, &self.headers, &self.params, &self.body, &self.auth];
         let versions = editors.map(|p| p.editor.version());
         if let Some((seen, dirty)) = self.dirty_cache.get() {
             if seen == versions {
                 return dirty;
             }
         }
-        let saved = [&self.saved_url, &self.saved_text.headers, &self.saved_text.params, &self.saved_text.body];
+        let saved = [&self.saved_url, &self.saved_text.headers, &self.saved_text.params, &self.saved_text.body, &self.saved_text.auth];
         let dirty = editors.iter().zip(saved).any(|(p, s)| !p.editor.text_equals(s));
         self.dirty_cache.set(Some((versions, dirty)));
         dirty
@@ -499,6 +612,8 @@ impl Qurir {
             params: clean(saved.params),
             body: clean(saved.body),
             body_kind: saved.body_kind,
+            auth_kind: if saved.auth_kind.is_empty() { "inherit".into() } else { saved.auth_kind },
+            auth: clean(saved.auth),
         };
         let (method, url) = parse_url_line(&self.saved_text.url);
         self.saved_method = method;
@@ -539,6 +654,7 @@ impl Qurir {
         self.show_request_text_keeping_cursors(&saved);
         self.set_saved(saved);
         self.current = Some(id.clone());
+        self.sync_active_tab();
         if let Some(i) = self.workspace.requests.iter().position(|r| r.id == id) {
             self.sidebar_index = i;
         }
@@ -553,7 +669,9 @@ impl Qurir {
         if self.workspace.request(&id).is_some() {
             bail!("{id} already exists");
         }
-        self.open_request(None);
+        // In a tab of its own, like "New request" in other clients (an
+        // empty, untouched tab is used as is).
+        self.open_in_tab(None);
         // A new request starts with its URL.
         self.move_pane(Pane::Url);
         self.save(Some(&id))
@@ -567,11 +685,7 @@ impl Qurir {
         if let Some(open) = session.sidebar_open {
             self.sidebar_open = open;
         }
-        self.request_tab = match session.request_tab.as_str() {
-            "headers" => RequestTab::Headers,
-            "params" => RequestTab::Params,
-            _ => RequestTab::Body,
-        };
+        self.request_tab = RequestTab::ALL.into_iter().find(|t| t.name() == session.request_tab).unwrap_or(RequestTab::Body);
         self.response_tab = if session.response_tab == "headers" { ResponseTab::Headers } else { ResponseTab::Body };
         let pane = match session.pane.as_str() {
             "sidebar" => Pane::Sidebar,
@@ -588,9 +702,22 @@ impl Qurir {
         if let Some(name) = session.environment.filter(|n| self.workspace.environment(n).is_some()) {
             self.select_environment(Some(name));
         }
+        // The tabs that still exist, then the one you were on.
+        let startup = self.tabs.first().and_then(|t| t.id.clone());
+        let still_there: Vec<String> = session.tabs.iter().filter(|id| self.workspace.request(id).is_some()).cloned().collect();
+        for id in still_there {
+            self.open_in_tab(Some(id));
+        }
+        let was_open =
+            |id: &Option<String>| id.as_ref().is_some_and(|id| session.tabs.contains(id) || session.request.as_ref() == Some(id));
         if let Some(index) = session.request.as_deref().and_then(|id| self.workspace.requests.iter().position(|r| r.id == id)) {
             self.sidebar_index = index;
-            self.open_request(session.request);
+            self.open_in_tab(session.request.clone());
+        }
+        // The tab opened at startup goes if it wasn't one of yours.
+        if self.tabs.len() > 1 && self.active_tab != 0 && !was_open(&startup) {
+            self.tabs.remove(0);
+            self.active_tab -= 1;
         }
     }
 
@@ -603,18 +730,15 @@ impl Qurir {
             Pane::Url => "url",
             Pane::Request => "request",
             Pane::Response => "response",
+            Pane::Env => "url",
         };
         Session {
             workspace: (!self.workspace.root.as_os_str().is_empty()).then(|| self.workspace.root.clone()),
             request: self.current.clone(),
             environment: self.environment.clone(),
             pane: name(self.pane).into(),
-            request_tab: match self.request_tab {
-                RequestTab::Body => "body",
-                RequestTab::Headers => "headers",
-                RequestTab::Params => "params",
-            }
-            .into(),
+            request_tab: self.request_tab.name().into(),
+            tabs: self.tabs.iter().filter_map(|t| t.id.clone()).collect(),
             response_tab: if self.response_tab == ResponseTab::Headers { "headers" } else { "body" }.into(),
             sidebar_open: Some(self.sidebar_open),
             width: f32::from(size.width),
@@ -645,14 +769,29 @@ impl Qurir {
         if let Some(client) = self.clients.get(&key) {
             return Ok(client.clone());
         }
-        let settings = HttpSettings {
+        let client = Arc::new(HttpClient::new(&self.http_settings())?);
+        self.clients.insert(key, client.clone());
+        Ok(client)
+    }
+
+    fn http_settings(&self) -> HttpSettings {
+        HttpSettings {
             timeout: Duration::from_secs(self.settings.request_timeout_secs.max(1)),
             follow_redirects: self.settings.follow_redirects,
             insecure: self.settings.allow_invalid_certs,
-        };
-        let client = Arc::new(HttpClient::new(&settings)?);
-        self.clients.insert(key, client.clone());
-        Ok(client)
+        }
+    }
+
+    /// After a settings change: new clients, same cookie sessions.
+    pub(super) fn refresh_clients(&mut self) {
+        let settings = self.http_settings();
+        self.clients.retain(|_, client| match client.with_settings(&settings) {
+            Ok(rebuilt) => {
+                *client = Arc::new(rebuilt);
+                true
+            }
+            Err(_) => false,
+        });
     }
 
     // ============================================================ timers
@@ -847,12 +986,16 @@ fn pick_font(cx: &App, wanted: &str) -> SharedString {
 mod chains;
 mod commands;
 mod dialogs;
+mod env_editor;
+mod find_bar;
 mod input;
 mod menus;
+mod overlays;
 mod pickers;
 mod render;
 mod sending;
 mod settings_panel;
+mod tabs;
 mod toolbar;
 
 #[cfg(test)]

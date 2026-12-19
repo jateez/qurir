@@ -5,9 +5,37 @@ use super::*;
 
 impl Qurir {
     pub(super) fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // F-keys aren't vim keys: F2 renames, F6 / Shift-F6 move between panes.
+        let modal = self.menu.is_some() || self.picker.is_some() || self.command.is_some() || self.settings_row.is_some();
+        match event.keystroke.key.as_str() {
+            "f2" if !modal => {
+                cx.stop_propagation();
+                let id = self.current.clone().unwrap_or_default();
+                self.open_command_line(format!("rename {id}"));
+                return cx.notify();
+            }
+            "f6" if !modal => {
+                cx.stop_propagation();
+                self.cycle_pane(!event.keystroke.modifiers.shift);
+                return cx.notify();
+            }
+            _ => {}
+        }
         let Some(key) = to_key_press(&event.keystroke) else { return };
         cx.stop_propagation();
         self.wake_cursor(cx);
+        self.hover = None;
+        if !matches!(self.overlay, None | Some(overlays::Overlay::QuickLook(_))) || (self.overlay.is_some() && key.key == Key::Esc) {
+            // Keys close the shortcut sheet and the cookie list (the quick
+            // look stays while you type).
+            self.overlay = None;
+            if key.key == Key::Esc || key == KeyPress::ctrl('/') {
+                return cx.notify();
+            }
+        }
+        if key != KeyPress::ctrl('w') && key != KeyPress::ctrl('t') {
+            self.closing_tab = None;
+        }
 
         if self.menu.is_some() {
             self.menu_key(key, window, cx);
@@ -17,6 +45,9 @@ impl Qurir {
             self.command_key(key, window, cx);
         } else if self.settings_row.is_some() {
             self.settings_key(key, window, cx);
+        } else if self.env_editor.is_some() {
+            self.env_key(key, cx);
+        } else if self.find.as_ref().is_some_and(|f| f.pane == self.pane && f.focused) && self.find_key(key) {
         } else if let Some(keys) = self.leader.take() {
             self.leader_key(keys, key, cx);
         } else {
@@ -28,17 +59,38 @@ impl Qurir {
     pub(super) fn normal_key(&mut self, key: KeyPress, window: &mut Window, cx: &mut Context<Self>) {
         // Shortcuts that work in every mode.
         if key.ctrl {
+            let vim = self.settings.vim;
+            let typing_vim = vim && self.focused_mode() == Some(Mode::Insert);
             match key.key {
                 Key::Enter => return self.send(cx),
                 Key::Char('s') => return self.run_command("w", window, cx),
                 Key::Char('p') if key.shift => return self.open_palette(),
-                Key::Char('h') => return self.move_left(),
-                Key::Char('l') => return self.move_right(),
-                Key::Char('j') => return self.move_down(),
-                Key::Char('k') => return self.move_up(),
+                Key::Char('h') if vim => return self.move_left(),
+                Key::Char('l') if vim => return self.move_right(),
+                Key::Char('j') if vim => return self.move_down(),
+                Key::Char('k') if vim => return self.move_up(),
+                // Tabs.
+                Key::Char('t') if key.shift => return self.reopen_tab(),
+                Key::Char('t') => {
+                    self.open_in_tab(None);
+                    return self.move_pane(Pane::Url);
+                }
+                Key::Char('w') if !typing_vim => return self.close_tab(self.active_tab),
+                Key::Tab => return self.cycle_tab(true),
+                Key::BackTab => return self.cycle_tab(false),
+                Key::Char(c @ '1'..='9') => {
+                    let n = c as usize - '1' as usize;
+                    // Ctrl-9 is the last tab, as in browsers.
+                    return self.switch_tab(if c == '9' { self.tabs.len().saturating_sub(1) } else { n });
+                }
+                // Text size and the shortcut sheet.
+                Key::Char('=' | '+') => return self.zoom(1.),
+                Key::Char('-') => return self.zoom(-1.),
+                Key::Char('0') => return self.zoom(0.),
+                Key::Char('/') => return self.toggle_overlay(overlays::Overlay::Shortcuts),
                 _ => {}
             }
-            if !self.settings.vim && self.ctrl_shortcut(key) {
+            if !vim && self.ctrl_shortcut(key, window, cx) {
                 return;
             }
         }
@@ -54,6 +106,15 @@ impl Qurir {
         let chain_running = self.chain.is_some();
         let vim = self.settings.vim;
         let Some(text_pane) = self.text_pane_mut(pane, tab_request, tab_response) else { return };
+        // Tab moves between a table's cells (with vim: while typing).
+        let tabbing = matches!(key.key, Key::Tab | Key::BackTab) && !key.ctrl;
+        if tabbing
+            && text_pane.table.is_some()
+            && (!vim || text_pane.editor.mode() == Mode::Insert)
+            && text_pane.table_tab(key.key == Key::Tab)
+        {
+            return;
+        }
         let editor = &mut text_pane.editor;
         let idle = editor.mode() == Mode::Normal && editor.pending_keys().is_empty();
 
@@ -115,25 +176,70 @@ impl Qurir {
             // Vim off: Esc with nothing selected stops what's running.
             (Key::Esc, false) if self.sending.is_some() => self.cancel_send(),
             (Key::Esc, false) if self.chain.is_some() => self.cancel_chain(),
+            (Key::Esc, false) if self.find.is_some() => self.find = None,
             _ => {}
         }
     }
 
     /// Vim off: the usual editor shortcuts for things the space leader does
     /// with vim on. Returns whether the key was one of them.
-    fn ctrl_shortcut(&mut self, key: KeyPress) -> bool {
+    fn ctrl_shortcut(&mut self, key: KeyPress, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // Ctrl-P cycles an open completion menu instead.
         let (pane, rt, st) = (self.pane, self.request_tab, self.response_tab);
         let completing = self.text_pane_mut(pane, rt, st).is_some_and(|p| p.editor.completion().is_some());
+        let in_text = pane != Pane::Sidebar;
         match key.key {
             Key::Char('p') if !completing => self.open_picker(PickerKind::Request),
             Key::Char('e') => self.open_picker(PickerKind::Environment),
             Key::Char('o') => self.open_picker(PickerKind::Workspace),
             Key::Char(',') => self.settings_row = Some(0),
             Key::Char('b') => self.toggle_sidebar(),
+            Key::Char('f') if in_text => self.open_find(false),
+            Key::Char('h') if in_text => self.open_find(true),
+            Key::Char('d') => self.run_command("duplicate", window, cx),
+            Key::Char('l') => {
+                // Like a browser's address bar: focus it with the URL selected.
+                self.move_pane(Pane::Url);
+                self.url.editor.select_all();
+            }
             _ => return false,
         }
         true
+    }
+
+    /// The focused editor's mode, if a text pane has focus.
+    pub(super) fn focused_mode(&mut self) -> Option<Mode> {
+        let (pane, rt, st) = (self.pane, self.request_tab, self.response_tab);
+        self.text_pane_mut(pane, rt, st).map(|p| p.editor.mode())
+    }
+
+    /// Ctrl-= / Ctrl-- / Ctrl-0: all text bigger, smaller, or back to the default.
+    pub(super) fn zoom(&mut self, step: f32) {
+        let defaults = Settings::default();
+        let (ui, editor) = if step == 0. {
+            (defaults.ui_font_size, defaults.editor_font_size)
+        } else {
+            (self.settings.ui_font_size + step, self.settings.editor_font_size + step)
+        };
+        if !(8.0..=40.0).contains(&editor) || !(8.0..=40.0).contains(&ui) {
+            return;
+        }
+        self.settings.ui_font_size = ui;
+        self.settings.editor_font_size = editor;
+        self.save_settings();
+        self.info(format!("Text size {editor}"));
+    }
+
+    /// F6: sidebar → URL → request → response, around.
+    pub(super) fn cycle_pane(&mut self, forward: bool) {
+        let order = [Pane::Sidebar, Pane::Url, Pane::Request, Pane::Response];
+        let at = order.iter().position(|p| *p == self.pane).unwrap_or(1);
+        for step in 1..=order.len() {
+            let i = if forward { (at + step) % order.len() } else { (at + order.len() * 2 - step) % order.len() };
+            if order[i] != Pane::Sidebar || self.sidebar_open {
+                return self.move_pane(order[i]);
+            }
+        }
     }
 
     pub(super) fn toggle_sidebar(&mut self) {
@@ -185,7 +291,7 @@ impl Qurir {
             Key::Enter | Key::Char('l') | Key::Char('o') => {
                 let id = self.workspace.requests.get(self.sidebar_index).map(|r| r.id.clone());
                 if id.is_some() {
-                    self.open_request(id);
+                    self.open_in_tab(id);
                     self.pane = Pane::Url;
                 }
             }
@@ -334,8 +440,10 @@ impl Qurir {
             (Pane::Request, RequestTab::Body, _) => &mut self.body,
             (Pane::Request, RequestTab::Headers, _) => &mut self.headers,
             (Pane::Request, RequestTab::Params, _) => &mut self.params,
+            (Pane::Request, RequestTab::Auth, _) => &mut self.auth,
             (Pane::Response, _, ResponseTab::Body) => &mut self.response,
             (Pane::Response, _, ResponseTab::Headers) => &mut self.response_headers,
+            (Pane::Env, ..) => return self.env_editor.as_mut().map(|e| &mut e.text),
             (Pane::Sidebar, ..) => return None,
         })
     }
@@ -387,9 +495,9 @@ impl Qurir {
         self.move_pane(pane);
         self.leave_insert();
         match pane {
-            Pane::Request => self.request_tab = [RequestTab::Body, RequestTab::Headers, RequestTab::Params][index.min(2)],
+            Pane::Request => self.request_tab = RequestTab::ALL[index.min(RequestTab::ALL.len() - 1)],
             Pane::Response => self.response_tab = [ResponseTab::Body, ResponseTab::Headers][index.min(1)],
-            Pane::Url | Pane::Sidebar => {}
+            Pane::Url | Pane::Sidebar | Pane::Env => {}
         }
     }
 
@@ -397,16 +505,15 @@ impl Qurir {
     pub(super) fn prev_tab(&mut self) {
         match self.pane {
             Pane::Request => {
-                let i =
-                    [RequestTab::Body, RequestTab::Headers, RequestTab::Params].iter().position(|t| *t == self.request_tab).unwrap_or(0);
-                self.pick_tab(Pane::Request, (i + 2) % 3);
+                let len = RequestTab::ALL.len();
+                self.pick_tab(Pane::Request, (self.request_tab.index() + len - 1) % len);
             }
             Pane::Response => {
                 let i = usize::from(self.response_tab == ResponseTab::Headers);
                 self.pick_tab(Pane::Response, (i + 1) % 2);
             }
             Pane::Url => self.move_pane(Pane::Sidebar),
-            Pane::Sidebar => {}
+            Pane::Sidebar | Pane::Env => {}
         }
     }
 
@@ -416,6 +523,7 @@ impl Qurir {
         let next = match self.pane {
             Pane::Response => Pane::Request,
             Pane::Url | Pane::Request | Pane::Sidebar => Pane::Sidebar,
+            Pane::Env => Pane::Env,
         };
         self.move_pane(next);
     }
@@ -424,7 +532,7 @@ impl Qurir {
         let next = match self.pane {
             Pane::Sidebar => Pane::Url,
             Pane::Url | Pane::Request => Pane::Response,
-            Pane::Response => Pane::Response,
+            Pane::Response | Pane::Env => Pane::Response,
         };
         self.move_pane(next);
     }
@@ -454,13 +562,7 @@ impl Qurir {
     pub(super) fn next_tab(&mut self) {
         self.leave_insert();
         match self.pane {
-            Pane::Request => {
-                self.request_tab = match self.request_tab {
-                    RequestTab::Body => RequestTab::Headers,
-                    RequestTab::Headers => RequestTab::Params,
-                    RequestTab::Params => RequestTab::Body,
-                }
-            }
+            Pane::Request => self.request_tab = RequestTab::ALL[(self.request_tab.index() + 1) % RequestTab::ALL.len()],
             Pane::Response => {
                 self.response_tab = match self.response_tab {
                     ResponseTab::Body => ResponseTab::Headers,
@@ -469,6 +571,7 @@ impl Qurir {
             }
             Pane::Url => self.pane = Pane::Request,
             Pane::Sidebar => self.pane = Pane::Url,
+            Pane::Env => {}
         }
     }
 }

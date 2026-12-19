@@ -6,33 +6,40 @@ use super::*;
 /// shows the description. Short aliases (`w`, `q`, `e`, `h`) still work but
 /// aren't offered.
 pub(super) const COMMANDS: &[(&str, &str)] = &[
+    ("auth", "auth type: inherit, none, bearer, basic, apikey"),
     ("body", "body type: json, text, xml, html, form, multipart, none"),
     ("browse", "pick with a Windows dialog:  :browse open|import|export|saveas"),
     ("cancel", "stop the request or chain in flight"),
     ("chain", "run a chain"),
+    ("cookies", "see and remove this environment's cookies"),
     ("curl", "copy as curl;  :curl paste  fills this request;  :curl new  makes a new one"),
     ("delete", "delete a request's file (this one if no name)"),
     ("duplicate", "copy this request:  :duplicate [folder/name]"),
     ("edit", "reload the request from disk"),
-    ("env", "switch environment"),
+    ("env", "switch environment;  :env new <name>  adds one;  :env edit  edits its variables"),
     ("export", "export to Postman:  :export [folder]  (Downloads if none)"),
     ("font", "editor and UI font"),
     ("fontsize", "font size in points"),
     ("help", "list keys and commands"),
     ("import", "import a Postman collection or environment"),
+    ("keys", "keyboard shortcuts"),
     ("let", "set a variable for this session:  name=value"),
     ("log", "open the log file"),
     ("method", "set the method:  :method POST"),
     ("mode", "dark, light or follow the system"),
     ("new", "new request:  folder/name"),
     ("open", "open a workspace folder, or pick a recent one"),
-    ("quit", "close qurir"),
+    ("quit", "close Qurir"),
     ("reload", "re-read settings.toml"),
     ("rename", "rename or move this request:  :rename folder/name"),
     ("sample", "save the response as a sample"),
     ("saveas", "save the response body to a file"),
     ("send", "send the request"),
     ("settings", "settings screen;  :settings file  opens the file"),
+    ("setvar", "keep the value picked from the response as a variable:  :setvar name"),
+    ("table", "headers, params and form fields as a table, or as text (bulk edit)"),
+    ("tabclose", "close this tab"),
+    ("tabnew", "open a new tab"),
     ("theme", "pick a theme"),
     ("trust", "let this workspace's scripts run"),
     ("unlet", "remove a session variable"),
@@ -59,7 +66,22 @@ pub(super) const PALETTE: &[(&str, &str, &str)] = &[
     ("Delete request…", "", "delete"),
     ("Set method…", "", "method "),
     ("Set body type…", "", "body "),
+    ("Set auth type…", "", "auth "),
+    ("New tab", "Ctrl-T", "tabnew"),
+    ("Close tab", "Ctrl-W", "tabclose"),
+    ("Reopen closed tab", "Ctrl-Shift-T", "tabreopen"),
+    ("Find…", "Ctrl-F", "find"),
+    ("Find and replace…", "Ctrl-H", "replace"),
+    ("Set as variable (response value at the cursor)", "", "pickvar"),
+    ("Headers and params as table / text", "", "table"),
+    ("Cookies", "", "cookies"),
+    ("Keyboard shortcuts", "Ctrl-/", "keys"),
+    ("Bigger text", "Ctrl-=", "zoom in"),
+    ("Smaller text", "Ctrl--", "zoom out"),
+    ("Default text size", "Ctrl-0", "zoom reset"),
     ("Switch environment", "Ctrl-E", "env"),
+    ("New environment…", "", "env new "),
+    ("Edit environment variables", "", "env edit"),
     ("Switch workspace", "", "open"),
     ("Open a folder…", "", "browse open"),
     ("Open a folder by path…", "", "open "),
@@ -98,7 +120,10 @@ impl Qurir {
         };
         match command {
             "open" | "import" | "saveas" => all(paths::complete(arg, &self.path_style)),
-            "env" => all(self.workspace.environments.iter().map(|e| e.file.name.clone()).collect()),
+            "env" => all(["new ".to_string(), "edit".to_string()]
+                .into_iter()
+                .chain(self.workspace.environments.iter().map(|e| e.file.name.clone()))
+                .collect()),
             "chain" => all(self.workspace.chains.iter().map(|c| c.id.clone()).collect()),
             "theme" => all(self.palettes.iter().map(|p| p.name.clone()).collect()),
             "mode" => all(vec!["dark".into(), "light".into(), "system".into()]),
@@ -112,6 +137,8 @@ impl Qurir {
             "delete" | "rename" | "duplicate" if !arg.contains(' ') => all(self.workspace.requests.iter().map(|r| r.id.clone()).collect()),
             "wrap" => all(vec!["on".into(), "off".into()]),
             "body" => all(BODY_TYPES.iter().map(|(name, _)| name.to_string()).collect()),
+            "auth" => all(crate::form::AUTH_TYPES.iter().map(|(name, _)| name.to_string()).collect()),
+            "table" => all(vec!["on".into(), "off".into()]),
             "unlet" => all(self.vars.keys().cloned().collect()),
             "let" if !arg.contains('=') => all(self.vars.keys().map(|k| format!("{k}=")).collect()),
             // Folders of existing requests, for `:new folder/name`.
@@ -190,6 +217,9 @@ impl Qurir {
                 }
             },
             "env" => match arg {
+                Some(new) if new.starts_with("new ") => self.new_environment(&new[4..]).map(Some),
+                Some("edit") => self.edit_environment(None).map(|_| None),
+                Some(edit) if edit.starts_with("edit ") => self.edit_environment(Some(edit[5..].trim())).map(|_| None),
                 Some(name) => {
                     let found = self.workspace.environment(name).map(|e| e.file.name.clone());
                     match found {
@@ -345,7 +375,7 @@ impl Qurir {
             "reload" => {
                 let (settings, problem) = Settings::load();
                 self.settings = settings;
-                self.clients.clear();
+                self.refresh_clients();
                 self.ui_font = pick_font(cx, &self.settings.ui_font);
                 self.editor_font = pick_font(cx, &self.settings.editor_font);
                 self.path_style = PathStyle::native(&self.settings.wsl_distro, self.settings.wsl_home.as_deref());
@@ -387,6 +417,68 @@ impl Qurir {
                 }
             },
             "wsl" => self.set_wsl(arg).map(Some),
+            "auth" => match arg {
+                None => Ok(Some(format!("Auth: {}. Change it with :auth inherit, none, bearer, basic or apikey", self.auth_kind))),
+                Some(kind) => self.set_auth_kind(kind).map(Some),
+            },
+            "setvar" => self.finish_set_variable(arg).map(Some),
+            "pickvar" => {
+                self.set_as_variable();
+                Ok(None)
+            }
+            "cookies" => {
+                self.overlay = Some(overlays::Overlay::Cookies);
+                Ok(None)
+            }
+            "keys" => {
+                self.overlay = Some(overlays::Overlay::Shortcuts);
+                Ok(None)
+            }
+            "tabnew" => {
+                self.open_in_tab(None);
+                self.move_pane(Pane::Url);
+                Ok(None)
+            }
+            "tabclose" => {
+                self.close_tab(self.active_tab);
+                Ok(None)
+            }
+            "tabreopen" => {
+                self.reopen_tab();
+                Ok(None)
+            }
+            "find" | "replace" => {
+                if self.pane == Pane::Sidebar {
+                    self.move_pane(Pane::Response);
+                }
+                self.open_find(name == "replace");
+                Ok(None)
+            }
+            "zoom" => {
+                self.zoom(match arg {
+                    Some("in") => 1.,
+                    Some("out") => -1.,
+                    _ => 0.,
+                });
+                Ok(None)
+            }
+            "table" => {
+                self.settings.kv_table = match arg {
+                    Some("on") => true,
+                    Some("off") => false,
+                    _ => !self.settings.kv_table,
+                };
+                self.refresh_tables();
+                self.save_settings();
+                Ok(Some(
+                    if self.settings.kv_table {
+                        "Tables: one row per header or parameter"
+                    } else {
+                        "Text: one header or parameter per line (bulk edit)"
+                    }
+                    .into(),
+                ))
+            }
             "browse" => match arg.and_then(dialogs::Browse::parse) {
                 Some(what) => {
                     self.browse(what, cx);
@@ -433,6 +525,7 @@ impl Qurir {
         let open = self.current.as_deref() == Some(old.as_str());
         let draft = if open && self.is_dirty() { Some(self.current_text()) } else { self.drafts.remove(&old) };
         Arc::make_mut(&mut self.workspace).rename_request(&old, &new)?;
+        self.retarget_tabs(&old, Some(&new));
         if let Some(draft) = draft {
             self.drafts.insert(new.clone(), draft);
         }
@@ -478,11 +571,13 @@ impl Qurir {
         Arc::make_mut(&mut self.workspace).delete_request(&id)?;
         self.drafts.remove(&id);
         if self.current.as_deref() == Some(id.as_str()) {
-            // Open the neighbour, like closing a tab.
+            // Open the neighbour, like closing a tab (unless it has a tab of its own).
             self.current = None;
             let next = self.workspace.requests.get(index.min(self.workspace.requests.len().saturating_sub(1))).map(|r| r.id.clone());
-            self.open_request(next);
+            let elsewhere = next.as_ref().is_some_and(|n| self.tabs.iter().any(|t| t.id.as_ref() == Some(n)));
+            self.open_request(if elsewhere { None } else { next });
         }
+        self.retarget_tabs(&id, None);
         Ok(format!("Deleted {id}"))
     }
 
@@ -517,6 +612,43 @@ impl Qurir {
         }
     }
 
+    /// `:auth bearer` and the Auth tab's dropdown. Values the old type
+    /// shares with the new one stay.
+    pub(super) fn set_auth_kind(&mut self, kind: &str) -> Result<String> {
+        let (kind, label) = crate::form::AUTH_TYPES
+            .iter()
+            .find(|(k, label)| k.eq_ignore_ascii_case(kind) || label.eq_ignore_ascii_case(kind))
+            .copied()
+            .ok_or_else(|| anyhow!("no auth type {kind}: try inherit, none, bearer, basic or apikey"))?;
+        if kind != self.auth_kind {
+            let text = crate::form::auth_template(kind, &self.auth.text());
+            // Replace all text as one undo step, keeping undo history.
+            let mut clipboard = qurir_vim::MemoryClipboard::default();
+            let editor = &mut self.auth.editor;
+            if editor.is_modal() {
+                for c in "ggcG".chars() {
+                    editor.handle(KeyPress::char(c), &mut clipboard);
+                }
+                editor.type_text(&text);
+                editor.handle(KeyPress::key(Key::Esc), &mut clipboard);
+            } else {
+                editor.select_all();
+                if text.is_empty() {
+                    editor.handle(KeyPress::key(Key::Backspace), &mut clipboard);
+                } else {
+                    editor.type_text(&text);
+                }
+            }
+            self.auth_kind = kind.to_string();
+        }
+        self.request_tab = RequestTab::Auth;
+        // Put the cursor in the first value, ready to type.
+        if self.auth.editor.buffer.line_count() > 0 && !crate::form::auth_fields(kind).is_empty() {
+            self.auth.start_value(0);
+        }
+        Ok(format!("Auth: {label}"))
+    }
+
     /// Switch the body type. `none` empties the body (`u` brings it back).
     pub(super) fn set_body_kind(&mut self, kind: &str) {
         if kind == "none" {
@@ -528,6 +660,7 @@ impl Qurir {
         }
         self.body_kind = Some(kind.to_string());
         self.body.language = body_language(Some(kind));
+        self.refresh_tables();
     }
 
     pub(super) fn set_font(&mut self, which: &str, arg: Option<&str>, cx: &mut Context<Self>) -> Result<String> {
@@ -616,5 +749,5 @@ impl Qurir {
     }
 }
 
-pub(super) const HELP: &str = "Ctrl-Enter send · Ctrl-S save · Ctrl-P find · Ctrl-Shift-P commands · Ctrl-E env · Ctrl-, settings · right-click for more · :vim on for vim keys";
+pub(super) const HELP: &str = "Ctrl-Enter send · Ctrl-S save · Ctrl-P find · Ctrl-Shift-P commands · Ctrl-E env · Ctrl-/ all shortcuts · right-click for more · :vim on for vim keys";
 pub(super) const VIM_HELP: &str = "Ctrl-Enter send · Ctrl-s save · Ctrl-h/j/k/l move · Tab next tab · ␣ff find · ␣fe env · ␣yc curl · Ctrl-Shift-P commands · :open :new :env :import :export :saveas :sample :theme :settings";

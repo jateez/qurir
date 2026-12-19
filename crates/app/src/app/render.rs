@@ -2,7 +2,64 @@
 
 use super::*;
 
+/// A request being dragged in the sidebar; also draws the label under the mouse.
+#[derive(Clone)]
+pub(super) struct DraggedRequest {
+    id: String,
+    label: SharedString,
+    font: SharedString,
+    colors: (u32, u32, u32),
+}
+
+impl Render for DraggedRequest {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (fg, bg, border) = self.colors;
+        div()
+            .font_family(self.font.clone())
+            .px(px(10.))
+            .py(px(3.))
+            .rounded(px(4.))
+            .bg(rgb(bg))
+            .border_1()
+            .border_color(rgb(border))
+            .text_color(rgb(fg))
+            .shadow_md()
+            .child(self.label.clone())
+    }
+}
+
 impl Qurir {
+    /// Drop a dragged request into `folder`, before `before`.
+    pub(super) fn drop_request(&mut self, id: &str, folder: &str, before: Option<&str>) {
+        if before == Some(id) {
+            return;
+        }
+        let open = self.current.as_deref() == Some(id);
+        let draft = if open && self.is_dirty() { Some(self.current_text()) } else { self.drafts.remove(id) };
+        match Arc::make_mut(&mut self.workspace).move_request(id, folder, before) {
+            Ok(new) => {
+                if new != id {
+                    self.retarget_tabs(id, Some(&new));
+                    if open {
+                        self.current = Some(new.clone());
+                        self.sync_active_tab();
+                    }
+                }
+                if let Some(draft) = draft {
+                    if !open {
+                        self.drafts.insert(new.clone(), draft);
+                    }
+                }
+                if let Some(i) = self.workspace.requests.iter().position(|r| r.id == new) {
+                    self.sidebar_index = i;
+                }
+                let place = if folder.is_empty() { "the top level".to_string() } else { format!("{folder}/") };
+                self.info(format!("Moved {new} into {place}"));
+            }
+            Err(e) => self.error(format!("{e:#}")),
+        }
+    }
+
     pub(super) fn line_height(&self) -> f32 {
         (self.settings.editor_font_size * 1.45).round()
     }
@@ -17,6 +74,8 @@ impl Qurir {
             cursor_on: self.cursor_on,
             relative_numbers: self.settings.relative_line_numbers,
             flash: self.flash.filter(|(p, ..)| *p == pane).map(|(_, s, e)| (s, e)),
+            // `{{unknown}}` shows red where you write requests.
+            vars: (pane != Pane::Response).then_some(&self.vars),
         }
     }
 
@@ -54,12 +113,21 @@ impl Qurir {
         let t = &self.theme;
         let icon_size = self.settings.ui_font_size;
         let focused = self.pane == Pane::Sidebar;
-        let mut drawn: Vec<Div> = Vec::new();
+        let mut drawn: Vec<Stateful<Div>> = Vec::new();
         for row in rows.iter().skip(self.sidebar_top).take(rows_fit) {
             drawn.push(match row {
                 SidebarRow::Folder(name) => {
                     let key = name.clone();
+                    let into = name.clone();
+                    let drop_bg = t.selection;
                     div()
+                        .id(SharedString::from(format!("folder:{name}")))
+                        .drag_over::<DraggedRequest>(move |s, _, _, _| s.bg(rgb(drop_bg)))
+                        .on_drop(cx.listener(move |this, dragged: &DraggedRequest, _, cx| {
+                            this.drop_request(&dragged.id, &into, None);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }))
                         .flex()
                         .gap(px(6.))
                         .px(px(10.))
@@ -92,7 +160,23 @@ impl Qurir {
                     let method = r.file.http.as_ref().map_or("GET", |h| h.method.as_str());
                     let dirty = (open && self.is_dirty()) || self.drafts.contains_key(&r.id);
                     let (id, menu_id) = (r.id.clone(), r.id.clone());
+                    let (folder, before) = (r.folder().to_string(), r.id.clone());
+                    let dragged = DraggedRequest {
+                        id: r.id.clone(),
+                        label: format!("{} {}", short_method(method), r.name()).into(),
+                        font: self.ui_font.clone(),
+                        colors: (t.fg, t.surface, t.accent),
+                    };
+                    let accent = t.accent;
                     div()
+                        .id(SharedString::from(format!("request:{}", r.id)))
+                        .on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
+                        .drag_over::<DraggedRequest>(move |s, _, _, _| s.border_t_2().border_color(rgb(accent)))
+                        .on_drop(cx.listener(move |this, dragged: &DraggedRequest, _, cx| {
+                            this.drop_request(&dragged.id, &folder, Some(&before));
+                            cx.stop_propagation();
+                            cx.notify();
+                        }))
                         .flex()
                         .gap(px(8.))
                         .px(px(10.))
@@ -103,7 +187,7 @@ impl Qurir {
                             MouseButton::Left,
                             cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                                 this.sidebar_index = i;
-                                this.open_request(Some(id.clone()));
+                                this.open_in_tab(Some(id.clone()));
                                 this.move_pane(Pane::Url);
                                 cx.stop_propagation();
                                 cx.notify();
@@ -205,7 +289,20 @@ impl Qurir {
                         })),
                 )
             })
-            .child(div().flex().flex_col().overflow_hidden().children(drawn))
+            .child(
+                div()
+                    .id("sidebar-rows")
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    // Dropped below the last row: to the top level, last.
+                    .on_drop(cx.listener(|this, dragged: &DraggedRequest, _, cx| {
+                        this.drop_request(&dragged.id, "", None);
+                        cx.notify();
+                    }))
+                    .children(drawn),
+            )
     }
     pub(super) fn render_text_area(&self, pane: Pane, text: &TextPane, cx: &mut Context<Self>) -> Div {
         let focused = self.pane == pane && self.picker.is_none() && self.command.is_none();
@@ -222,7 +319,12 @@ impl Qurir {
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                     this.move_pane(pane);
-                    this.click_text(pane, event.position, event.click_count, event.modifiers.shift, cx);
+                    if let Some(find) = &mut this.find {
+                        find.focused = false;
+                    }
+                    if !this.click_table(pane, event.position) {
+                        this.click_text(pane, event.position, event.click_count, event.modifiers.shift, cx);
+                    }
                     cx.notify();
                 }),
             )
@@ -246,6 +348,15 @@ impl Qurir {
                 }),
             )
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                // Over a `{{variable}}`: its value. The window root clears the
+                // tip when the mouse leaves the text.
+                cx.stop_propagation();
+                if event.pressed_button.is_none() {
+                    if this.hover_text(pane, event.position) {
+                        cx.notify();
+                    }
+                    return;
+                }
                 if event.pressed_button == Some(MouseButton::Left) && this.pane == pane {
                     let (rt, st) = (this.request_tab, this.response_tab);
                     let Some(p) = this.text_pane_mut(pane, rt, st) else { return };
@@ -279,6 +390,134 @@ impl Qurir {
                 }
             }))
             .child(text.render(&self.look(pane, focused)))
+    }
+
+    /// A click on a table's checkbox, remove button or "add" row. `false`
+    /// for clicks in the text (placed like any click).
+    fn click_table(&mut self, pane: Pane, at: gpui::Point<gpui::Pixels>) -> bool {
+        let (rt, st) = (self.request_tab, self.response_tab);
+        let Some(p) = self.text_pane_mut(pane, rt, st) else { return false };
+        match p.table_hit(at) {
+            Some(TableHit::Toggle(n)) => p.toggle_row(n),
+            Some(TableHit::Remove(n)) => p.editor.remove_line(n),
+            Some(TableHit::Add) => p.editor.append_line(""),
+            Some(TableHit::StartValue(n)) => p.start_value(n),
+            Some(TableHit::Text(_)) | None => return false,
+        }
+        true
+    }
+
+    /// Rows switched on in a table tab, for its label: `Headers 3`.
+    fn row_count(p: &TextPane) -> usize {
+        let b = &p.editor.buffer;
+        (0..b.line_count().min(500))
+            .filter(|&n| {
+                let line = b.line(n).trim();
+                !line.is_empty() && !line.starts_with('#')
+            })
+            .count()
+    }
+
+    /// The Auth tab: a type dropdown over the fields.
+    fn render_auth(&self, cx: &mut Context<Self>) -> Div {
+        let t = &self.theme;
+        let size = self.settings.ui_font_size;
+        let label = crate::form::AUTH_TYPES.iter().find(|(k, _)| *k == self.auth_kind).map_or("Inherit from folder", |(_, l)| l);
+        let explain = match self.auth_kind.as_str() {
+            "inherit" => Some("Uses the auth of its folder or the workspace, if they have one."),
+            "none" => Some("No auth is sent, even if the folder has one."),
+            "basic" => Some("Sent as an Authorization: Basic header. {{variables}} work in both."),
+            "apikey" => Some("\"add to\" is header or query."),
+            _ => None,
+        };
+        let fields = !crate::form::auth_fields(&self.auth_kind).is_empty();
+        div()
+            .flex_1()
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .child(div().text_color(rgb(t.muted)).child("Type"))
+                    .child(
+                        self.labeled(Icon::ChevronDown, label, toolbar::Style::Plain, cx, |this, event, _, _| {
+                            let at = gpui::point(event.position.x, event.position.y + px(14.));
+                            this.open_auth_menu(at);
+                        })
+                        .flex_row_reverse(),
+                    )
+                    .children(explain.map(|e| div().min_w(px(0.)).truncate().text_size(px(size - 2.)).text_color(rgb(t.muted)).child(e))),
+            )
+            .when(fields, |d| d.child(self.render_text_area(Pane::Request, &self.auth, cx)))
+    }
+
+    /// Table or text, for headers, params and form bodies.
+    fn render_table_toggle(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let form = self.body_kind.as_deref().is_some_and(crate::form::is_form);
+        let applies =
+            matches!(self.request_tab, RequestTab::Headers | RequestTab::Params) || (self.request_tab == RequestTab::Body && form);
+        if !applies {
+            return None;
+        }
+        let (icon, tip) =
+            if self.settings.kv_table { (Icon::FileText, "Edit as text (bulk edit)") } else { (Icon::Table, "Edit as a table") };
+        Some(self.icon_button(icon, tip, cx, |this, _, window, cx| this.run_command("table", window, cx)))
+    }
+
+    /// `200 OK` in its colour, then time and size; hovering the time shows
+    /// how long the server took to answer and how long the download took.
+    fn render_status_info(&self) -> Div {
+        let t = &self.theme;
+        let size = self.settings.ui_font_size;
+        if let Some(started) = &self.send_started {
+            return div().text_color(rgb(t.muted)).child(format!("Sending… {:.1}s  ·  Esc to cancel", started.elapsed().as_secs_f32()));
+        }
+        let Some(status) = &self.status_line else { return div() };
+        let color = t.status_color(status.code);
+        let pill = div()
+            .flex_shrink_0()
+            .px(px(7.))
+            .rounded(px(4.))
+            .bg(rgb(color))
+            .text_color(rgb(t.bg))
+            .text_size(px(size - 2.))
+            .child(status.label.clone());
+        let (font, fg, bg, border) = (self.ui_font.clone(), t.fg, t.surface, t.border);
+        let timing = status.timing.map(|(total, waiting)| {
+            let tip: SharedString = if waiting.is_zero() {
+                format!("Total {} ms", total.as_millis()).into()
+            } else {
+                let download = total.saturating_sub(waiting);
+                format!(
+                    "Waiting for the server {} ms  ·  download {} ms  ·  total {} ms",
+                    waiting.as_millis(),
+                    download.as_millis(),
+                    total.as_millis()
+                )
+                .into()
+            };
+            let font = font.clone();
+            div()
+                .id("timing")
+                .flex_shrink_0()
+                .text_color(rgb(t.muted))
+                .child(format!("{} ms", total.as_millis()))
+                .tooltip(move |_, cx| cx.new(|_| toolbar::Tip::new(tip.clone(), font.clone(), fg, bg, border)).into())
+        });
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .min_w(px(0.))
+            .child(pill)
+            .children(timing)
+            .children(status.size.map(|s| div().flex_shrink_0().text_color(rgb(t.muted)).child(human_size(s))))
+            .children(status.note.clone().map(|n| div().min_w(px(0.)).truncate().text_color(rgb(t.muted)).child(n)))
     }
 
     /// Tabs under `pane`; clicking one switches to it.
@@ -440,8 +679,10 @@ impl Qurir {
             (Pane::Request, RequestTab::Body, _) => Some(&self.body.editor),
             (Pane::Request, RequestTab::Headers, _) => Some(&self.headers.editor),
             (Pane::Request, RequestTab::Params, _) => Some(&self.params.editor),
+            (Pane::Request, RequestTab::Auth, _) => Some(&self.auth.editor),
             (Pane::Response, _, ResponseTab::Body) => Some(&self.response.editor),
             (Pane::Response, _, ResponseTab::Headers) => Some(&self.response_headers.editor),
+            (Pane::Env, ..) => self.env_editor.as_ref().map(|e| &e.text.editor),
             (Pane::Sidebar, ..) => None,
         };
         let (mode_name, mode_color) = match editor.map(|e| e.mode()) {
@@ -580,8 +821,9 @@ impl Render for Qurir {
         let line_height = self.line_height();
         let height = f32::from(window.viewport_size().height);
         // Top bar, request bar, tab bar and status bar, plus padding.
-        let pane_lines =
-            ((height - toolbar::TOP_BAR_HEIGHT - (line_height + 22.) - 30. - 26. - 12.) / line_height).floor().max(1.) as usize;
+        let pane_lines = ((height - toolbar::TOP_BAR_HEIGHT - tabs::TAB_STRIP_HEIGHT - (line_height + 22.) - 30. - 26. - 12.) / line_height)
+            .floor()
+            .max(1.) as usize;
         let width = f32::from(window.viewport_size().width);
         let right = width - if self.sidebar_open { SIDEBAR_WIDTH } else { 0. };
         let half = right / 2. - 18.;
@@ -589,6 +831,8 @@ impl Render for Qurir {
         for p in [&mut self.body, &mut self.headers, &mut self.params, &mut self.response, &mut self.response_headers] {
             p.fit(half, pane_lines, font_size);
         }
+        // The auth fields sit under the type row.
+        self.auth.fit(half, pane_lines.saturating_sub(2).max(1), font_size);
         // Method, title, Send and Save take the rest of the bar.
         self.url.fit(right - 470., 1, font_size);
         let sidebar_rows = ((height - toolbar::TOP_BAR_HEIGHT - 26. - 44.) / (self.settings.ui_font_size * 1.5)).floor().max(1.) as usize;
@@ -600,7 +844,9 @@ impl Render for Qurir {
             RequestTab::Body => self.render_text_area(Pane::Request, &self.body, cx),
             RequestTab::Headers => self.render_text_area(Pane::Request, &self.headers, cx),
             RequestTab::Params => self.render_text_area(Pane::Request, &self.params, cx),
+            RequestTab::Auth => self.render_auth(cx),
         };
+        let request_area = request_area.children(self.render_find_bar(Pane::Request, cx));
         let nothing_yet = self.last.is_none()
             && self.chain.is_none()
             && self.response.editor.buffer.line_count() == 1
@@ -610,20 +856,18 @@ impl Render for Qurir {
             ResponseTab::Body => self.render_text_area(Pane::Response, &self.response, cx),
             ResponseTab::Headers => self.render_text_area(Pane::Response, &self.response_headers, cx),
         };
+        let response_area = response_area.children(self.render_find_bar(Pane::Response, cx));
+        let status = self.render_status_info();
 
-        let status = match (&self.send_started, &self.status_line) {
-            (Some(started), _) => {
-                div().text_color(rgb(t.muted)).child(format!("Sending… {:.1}s  ·  Esc to cancel", started.elapsed().as_secs_f32()))
-            }
-            (None, Some((code, line))) => div().text_color(rgb(t.status_color(*code))).child(line.clone()),
-            (None, None) => div().text_color(rgb(t.muted)).child(""),
+        let request_tab = self.request_tab.index();
+        let count = |p: &TextPane, name: &str| match Self::row_count(p) {
+            0 => name.to_string(),
+            n => format!("{name} {n}"),
         };
-
-        let request_tab = match self.request_tab {
-            RequestTab::Body => 0,
-            RequestTab::Headers => 1,
-            RequestTab::Params => 2,
-        };
+        let auth_label = if matches!(self.auth_kind.as_str(), "inherit" | "none") { "Auth".to_string() } else { "Auth ●".to_string() };
+        let request_labels = ["Body".to_string(), count(&self.headers, "Headers"), count(&self.params, "Params"), auth_label];
+        let request_labels: Vec<&str> = request_labels.iter().map(String::as_str).collect();
+        let request_right = div().flex().items_center().gap(px(6.)).child(self.render_body_type(cx)).children(self.render_table_toggle(cx));
         let response_tab = match self.response_tab {
             ResponseTab::Body => 0,
             ResponseTab::Headers => 1,
@@ -640,48 +884,58 @@ impl Render for Qurir {
             .text_size(px(self.settings.ui_font_size))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
+            // Reached only when the mouse is not over text: hide the variable tip.
+            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
+                if this.hover.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .child(self.render_top_bar(cx))
             .child(
                 div().flex_1().min_h(px(0.)).flex().children(sidebar).child(
-                    div().flex_1().min_w(px(0.)).flex().flex_col().child(self.render_request_bar(cx)).child(
-                        div()
-                            .flex_1()
-                            .min_h(px(0.))
-                            .flex()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .flex()
-                                    .flex_col()
-                                    .border_r_1()
-                                    .border_color(rgb(t.border))
-                                    .child(self.render_tabs(
-                                        Pane::Request,
-                                        &["Body", "Headers", "Params"],
-                                        request_tab,
-                                        Some(self.render_body_type(cx)),
-                                        cx,
-                                    ))
-                                    .child(request_area),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .flex()
-                                    .flex_col()
-                                    .child({
-                                        let actions = self.render_response_actions(status, cx);
-                                        self.render_tabs(Pane::Response, &["Response", "Headers"], response_tab, Some(actions), cx)
-                                    })
-                                    .child(response_area),
-                            ),
-                    ),
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .child(self.render_tab_strip(cx))
+                        .child(self.render_request_bar(cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h(px(0.))
+                                .flex()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .flex()
+                                        .flex_col()
+                                        .border_r_1()
+                                        .border_color(rgb(t.border))
+                                        .child(self.render_tabs(Pane::Request, &request_labels, request_tab, Some(request_right), cx))
+                                        .child(request_area),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .flex()
+                                        .flex_col()
+                                        .child({
+                                            let actions = self.render_response_actions(status, cx);
+                                            self.render_tabs(Pane::Response, &["Response", "Headers"], response_tab, Some(actions), cx)
+                                        })
+                                        .child(response_area),
+                                ),
+                        ),
                 ),
             )
             .child(self.render_status())
-            .children(self.render_settings(cx))
+            .children(self.render_settings(height, cx))
+            .children(self.render_env_editor(cx))
+            .children(self.render_variable_tip())
+            .children(self.render_overlay(cx))
             .children(self.render_picker(cx))
             .children(self.render_menu(window.viewport_size(), cx))
     }

@@ -49,6 +49,9 @@ pub struct Settings {
     pub cursor_blink: bool,
     /// Show completions while typing (blink.cmp style). Ctrl-n/Ctrl-p always work.
     pub auto_complete: bool,
+    /// Headers, params and form fields as key/value tables; off shows them
+    /// as plain text ("bulk edit").
+    pub kv_table: bool,
 
     pub request_timeout_secs: u64,
     pub follow_redirects: bool,
@@ -84,6 +87,7 @@ impl Default for Settings {
             yank_highlight_ms: 150,
             cursor_blink: true,
             auto_complete: true,
+            kv_table: true,
             request_timeout_secs: 30,
             follow_redirects: true,
             allow_invalid_certs: false,

@@ -499,3 +499,55 @@ fn vim_off_leaves_app_keys_alone_and_read_only_stays() {
     feed(&mut e, &mut clip, "x");
     assert_eq!(e.text(), "b");
 }
+
+#[test]
+fn find_bar_finds_counts_and_replaces() {
+    let (mut e, _) = plain("token: abc\nname: Token\nother: token");
+    e.set_search("token");
+    assert_eq!(e.match_count(), (Some(1), 3), "smart case: all three, and the cursor is on the first");
+    assert!(e.find_next(true, true));
+    assert_eq!(e.selection(), Some((Pos::new(0, 0), Pos::new(0, 5))), "the first match is selected");
+    assert_eq!(e.match_count(), (Some(1), 3));
+    assert!(e.find_next(true, false));
+    assert_eq!(e.match_count(), (Some(2), 3));
+    assert!(e.find_next(false, false));
+    assert_eq!(e.match_count(), (Some(1), 3), "and back");
+
+    assert!(e.replace_match("KEY"));
+    assert_eq!(e.text(), "KEY: abc\nname: Token\nother: token");
+    assert_eq!(e.match_count(), (Some(1), 2), "moved on to the next match");
+    assert_eq!(e.replace_all("key"), 2);
+    assert_eq!(e.text(), "KEY: abc\nname: key\nother: key");
+    feed_plain_undo(&mut e);
+    assert_eq!(e.text(), "KEY: abc\nname: Token\nother: token", "replace all is one undo step");
+
+    e.set_search("Token");
+    assert_eq!(e.match_count().1, 1, "an uppercase letter makes it case-sensitive");
+    e.set_search("");
+    assert_eq!(e.match_count(), (None, 0));
+
+    let mut r = Editor::read_only("a a");
+    r.set_search("a");
+    assert_eq!(r.replace_all("b"), 0, "read-only text isn't changed");
+}
+
+#[test]
+fn line_edits_for_tables() {
+    let (mut e, _) = plain("a: 1\nb: 2");
+    e.set_line(1, "# b: 2");
+    assert_eq!(e.text(), "a: 1\n# b: 2");
+    e.remove_line(0);
+    assert_eq!(e.text(), "# b: 2");
+    e.append_line("");
+    assert_eq!(e.text(), "# b: 2\n");
+    assert_eq!(e.cursor(), Pos::new(1, 0));
+    e.append_line("");
+    assert_eq!(e.text(), "# b: 2\n", "an empty last line is reused");
+    e.set_cursor(Pos::new(0, 99));
+    assert_eq!(e.cursor(), Pos::new(0, 6));
+}
+
+fn feed_plain_undo(e: &mut Editor) {
+    let mut clip = MemoryClipboard::default();
+    e.handle(KeyPress::ctrl('z'), &mut clip);
+}

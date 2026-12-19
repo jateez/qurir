@@ -17,11 +17,14 @@ pub(super) enum MenuAction {
     SelectAll(Pane),
     /// Ask again before deleting this request.
     ConfirmDelete(String),
+    PickNoEnvironment,
     Close,
 }
 
 pub(super) struct MenuItem {
     pub icon: Option<Icon>,
+    /// Text colour, e.g. a method's.
+    pub color: Option<u32>,
     pub label: String,
     /// Shown dimmed on the right: a shortcut.
     pub hint: &'static str,
@@ -32,7 +35,11 @@ pub(super) struct MenuItem {
 
 impl MenuItem {
     fn new(label: impl Into<String>, action: MenuAction) -> Self {
-        Self { icon: None, label: label.into(), hint: "", action, danger: false }
+        Self { icon: None, color: None, label: label.into(), hint: "", action, danger: false }
+    }
+    fn color(mut self, color: u32) -> Self {
+        self.color = Some(color);
+        self
     }
     fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
@@ -65,7 +72,10 @@ impl Qurir {
 
     /// The method button's list.
     pub(super) fn open_method_menu(&mut self, at: gpui::Point<gpui::Pixels>) {
-        let items = crate::form::METHODS.iter().map(|m| MenuItem::new(*m, MenuAction::Run(format!("method {m}")))).collect();
+        let items = crate::form::METHODS
+            .iter()
+            .map(|m| MenuItem::new(*m, MenuAction::Run(format!("method {m}"))).color(self.theme.method_color(m)))
+            .collect();
         self.open_menu(at, None, items);
         let current = crate::form::METHODS.iter().position(|m| *m == self.method).unwrap_or(0);
         if let Some(menu) = &mut self.menu {
@@ -82,6 +92,54 @@ impl Qurir {
             MenuItem::new("Export to Postman…", MenuAction::Browse(dialogs::Browse::Export)).icon(Icon::Export),
         ];
         self.open_menu(at, None, items);
+    }
+
+    /// The environment name in the top bar: switch, add, edit.
+    pub(super) fn open_env_menu(&mut self, at: gpui::Point<gpui::Pixels>) {
+        let current = self.environment.clone();
+        let mut items: Vec<MenuItem> = self
+            .workspace
+            .environments
+            .iter()
+            .map(|e| {
+                let name = e.file.name.clone();
+                let item = MenuItem::new(name.clone(), MenuAction::Run(format!("env {name}")));
+                if current.as_deref() == Some(name.as_str()) {
+                    item.icon(Icon::Check)
+                } else {
+                    item
+                }
+            })
+            .collect();
+        let none = MenuItem::new("No environment", MenuAction::PickNoEnvironment);
+        items.push(if current.is_none() { none.icon(Icon::Check) } else { none });
+        items.push(MenuItem::new("New environment…", MenuAction::Prompt("env new ".into())).icon(Icon::Plus));
+        if let Some(name) = current {
+            items.push(MenuItem::new(format!("Edit {name}…"), MenuAction::Run("env edit".into())).icon(Icon::Pencil));
+        }
+        self.open_menu(at, Some("Environment".into()), items);
+        if let Some(menu) = &mut self.menu {
+            menu.selected = menu.items.iter().position(|i| i.icon == Some(Icon::Check)).unwrap_or(0);
+        }
+    }
+
+    /// The Auth tab's type dropdown.
+    pub(super) fn open_auth_menu(&mut self, at: gpui::Point<gpui::Pixels>) {
+        let items = crate::form::AUTH_TYPES
+            .iter()
+            .map(|(kind, label)| {
+                let item = MenuItem::new(*label, MenuAction::Run(format!("auth {kind}")));
+                if *kind == self.auth_kind {
+                    item.icon(Icon::Check)
+                } else {
+                    item
+                }
+            })
+            .collect();
+        self.open_menu(at, Some("Auth".into()), items);
+        if let Some(menu) = &mut self.menu {
+            menu.selected = crate::form::AUTH_TYPES.iter().position(|(k, _)| *k == self.auth_kind).unwrap_or(0);
+        }
     }
 
     /// The workspace name in the top bar.
@@ -102,7 +160,7 @@ impl Qurir {
     /// item works on the request you clicked.
     pub(super) fn open_request_menu(&mut self, id: String, at: gpui::Point<gpui::Pixels>) {
         if self.current.as_deref() != Some(id.as_str()) {
-            self.open_request(Some(id.clone()));
+            self.open_in_tab(Some(id.clone()));
         }
         let items = vec![
             MenuItem::new("Send", MenuAction::Run("send".into())).icon(Icon::Send).hint("Ctrl-Enter"),
@@ -129,6 +187,16 @@ impl Qurir {
         items.push(MenuItem::new("Select all", MenuAction::SelectAll(pane)).icon(Icon::SelectAll).hint("Ctrl-A"));
         if pane == Pane::Url {
             items.push(MenuItem::new("Fill from curl on the clipboard", MenuAction::Run("curl paste".into())).icon(Icon::Terminal));
+        }
+        if pane == Pane::Response && self.response_tab == ResponseTab::Body {
+            items.push(MenuItem::new("Set as variable…", MenuAction::Run("pickvar".into())).icon(Icon::Variable));
+        }
+        if !read_only || pane == Pane::Response {
+            items.push(
+                MenuItem::new("Find…", MenuAction::Run(if read_only { "find" } else { "replace" }.into()))
+                    .icon(Icon::Search)
+                    .hint(if self.settings.vim { "/" } else { "Ctrl-F" }),
+            );
         }
         if pane == Pane::Response {
             items.push(MenuItem::new("Keep as a sample", MenuAction::Run("sample".into())).icon(Icon::Bookmark));
@@ -177,6 +245,10 @@ impl Qurir {
             MenuAction::Browse(what) => self.browse(what, cx),
             MenuAction::ConfirmDelete(id) => self.confirm_delete(id, at),
             MenuAction::Close => {}
+            MenuAction::PickNoEnvironment => {
+                self.select_environment(None);
+                self.info("No environment");
+            }
             MenuAction::Cut(pane) | MenuAction::Copy(pane) | MenuAction::Paste(pane) | MenuAction::SelectAll(pane) => {
                 let action = item.action.clone();
                 self.move_pane(pane);
@@ -210,6 +282,8 @@ impl Qurir {
             let on = i == menu.selected;
             let color = if item.danger {
                 t.error
+            } else if let Some(color) = item.color {
+                color
             } else if on {
                 t.fg
             } else {
@@ -225,13 +299,7 @@ impl Qurir {
                 .rounded(px(4.))
                 .cursor_pointer()
                 .when(on, |d| d.bg(rgb(t.selection)))
-                .text_color(rgb(if item.danger {
-                    t.error
-                } else if on {
-                    t.fg
-                } else {
-                    t.muted
-                }))
+                .text_color(rgb(color))
                 .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
                     if let Some(menu) = &mut this.menu {
                         if menu.selected != i {

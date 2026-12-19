@@ -16,7 +16,7 @@ mod editor;
 pub use buffer::{Buffer, Pos};
 mod complete;
 pub use complete::Completion;
-pub use editor::{Clipboard, Editor, Effect, Formatter, Key, KeyPress, MemoryClipboard, Mode, Outcome};
+pub use editor::{Clipboard, Editor, Effect, Formatter, Key, KeyPress, MemoryClipboard, Mode, Outcome, MATCH_LIMIT};
 
 #[cfg(test)]
 mod tests;

@@ -88,7 +88,7 @@ impl Qurir {
     pub(super) fn pick(&mut self, kind: PickerKind, item: PickerItem, window: &mut Window, cx: &mut Context<Self>) {
         match kind {
             PickerKind::Request => {
-                self.open_request(Some(item.value));
+                self.open_in_tab(Some(item.value));
                 self.pane = Pane::Url;
             }
             PickerKind::Workspace => {
@@ -103,7 +103,7 @@ impl Qurir {
                         return self.error(format!("{e:#}"));
                     }
                 }
-                self.open_request(Some(id.to_string()));
+                self.open_in_tab(Some(id.to_string()));
                 self.pane = Pane::Url;
             }
             PickerKind::Environment => {

@@ -4,13 +4,13 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use reqwest::blocking::{multipart, Client};
-use reqwest::cookie::Jar;
-use reqwest::Method;
+use reqwest::header::HeaderValue;
+use reqwest::{Method, Url};
 use tempfile::TempPath;
 
 use crate::request::{PartValue, PreparedBody, PreparedRequest};
@@ -35,7 +35,48 @@ impl Default for HttpSettings {
 /// One client per environment, so each keeps its own cookie session.
 pub struct HttpClient {
     client: Client,
-    cookies: Arc<Jar>,
+    cookies: Arc<Cookies>,
+}
+
+/// A cookie as the cookie manager shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CookieInfo {
+    pub domain: String,
+    pub path: String,
+    pub name: String,
+    pub value: String,
+    /// Kept after the app closes (has Expires / Max-Age).
+    pub persistent: bool,
+    pub secure: bool,
+    pub http_only: bool,
+}
+
+/// The cookie session: reqwest stores and sends through it, and the app can
+/// list and remove what's in it.
+#[derive(Default)]
+pub struct Cookies(Mutex<cookie_store::CookieStore>);
+
+impl Cookies {
+    fn store(&self) -> std::sync::MutexGuard<'_, cookie_store::CookieStore> {
+        // A panic elsewhere mid-update leaves a usable store; keep going.
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl reqwest::cookie::CookieStore for Cookies {
+    fn set_cookies(&self, headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
+        let parsed = headers.filter_map(|v| v.to_str().ok()).filter_map(|s| cookie_store::RawCookie::parse(s.to_owned()).ok());
+        self.store().store_response_cookies(parsed, url);
+    }
+
+    fn cookies(&self, url: &Url) -> Option<HeaderValue> {
+        let header = self.store().get_request_values(url).map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; ");
+        if header.is_empty() {
+            None
+        } else {
+            HeaderValue::from_str(&header).ok()
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -56,6 +97,8 @@ pub struct Response {
     pub headers: Vec<(String, String)>,
     pub body: ResponseBody,
     pub elapsed: Duration,
+    /// Until the status line and headers arrived (the rest is the download).
+    pub waiting: Duration,
     pub final_url: String,
 }
 
@@ -106,7 +149,16 @@ impl Response {
 
 impl HttpClient {
     pub fn new(settings: &HttpSettings) -> Result<Self> {
-        let cookies = Arc::new(Jar::default());
+        Self::build(settings, Arc::new(Cookies::default()))
+    }
+
+    /// The same cookie session with new settings (timeout, redirects…), so
+    /// changing a setting doesn't log you out.
+    pub fn with_settings(&self, settings: &HttpSettings) -> Result<Self> {
+        Self::build(settings, Arc::clone(&self.cookies))
+    }
+
+    fn build(settings: &HttpSettings, cookies: Arc<Cookies>) -> Result<Self> {
         let redirect = if settings.follow_redirects { reqwest::redirect::Policy::limited(10) } else { reqwest::redirect::Policy::none() };
         let client = Client::builder()
             .cookie_provider(Arc::clone(&cookies))
@@ -124,6 +176,33 @@ impl HttpClient {
         let url = url.parse().ok()?;
         let value = self.cookies.cookies(&url)?;
         value.to_str().ok().map(str::to_string)
+    }
+
+    /// Every cookie in this session, by domain then name.
+    pub fn list_cookies(&self) -> Vec<CookieInfo> {
+        let store = self.cookies.store();
+        let mut list: Vec<CookieInfo> = store
+            .iter_unexpired()
+            .map(|c| CookieInfo {
+                domain: c.domain.as_cow().map(|d| d.into_owned()).unwrap_or_default(),
+                path: c.path.as_ref().to_string(),
+                name: c.name().to_string(),
+                value: c.value().to_string(),
+                persistent: c.is_persistent(),
+                secure: c.secure().unwrap_or(false),
+                http_only: c.http_only().unwrap_or(false),
+            })
+            .collect();
+        list.sort_by(|a, b| (&a.domain, &a.name).cmp(&(&b.domain, &b.name)));
+        list
+    }
+
+    pub fn remove_cookie(&self, cookie: &CookieInfo) -> bool {
+        self.cookies.store().remove(&cookie.domain, &cookie.path, &cookie.name).is_some()
+    }
+
+    pub fn clear_cookies(&self) {
+        self.cookies.store().clear();
     }
 
     /// Send a request. Large bodies are written under `spill_dir`.
@@ -162,6 +241,7 @@ impl HttpClient {
 
         let started = Instant::now();
         let mut response = builder.send().with_context(|| format!("{} {}", req.method, req.url))?;
+        let waiting = started.elapsed();
 
         let status = response.status();
         let headers = response.headers().iter().map(|(k, v)| (k.to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
@@ -174,6 +254,7 @@ impl HttpClient {
             headers,
             body,
             elapsed: started.elapsed(),
+            waiting,
             final_url,
         })
     }
@@ -201,6 +282,33 @@ fn read_body(reader: &mut impl Read, spill_dir: &Path) -> Result<ResponseBody> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn cookie_jar_lists_sends_and_removes() {
+        use reqwest::cookie::CookieStore;
+        let client = HttpClient::new(&HttpSettings::default()).unwrap();
+        let url: Url = "https://api.dev/login".parse().unwrap();
+        let set = [HeaderValue::from_static("sid=abc; Path=/; HttpOnly"), HeaderValue::from_static("theme=dark; Max-Age=3600")];
+        client.cookies.set_cookies(&mut set.iter(), &url);
+
+        let list = client.list_cookies();
+        assert_eq!(list.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["sid", "theme"]);
+        assert!(list[0].http_only && !list[0].persistent);
+        assert!(list[1].persistent);
+        let mut sent: Vec<String> = client.cookies_for("https://api.dev/orders").unwrap().split("; ").map(String::from).collect();
+        sent.sort();
+        assert_eq!(sent, ["sid=abc", "theme=dark"]);
+
+        // New settings keep the session.
+        let rebuilt = client.with_settings(&HttpSettings::default()).unwrap();
+        assert_eq!(rebuilt.list_cookies().len(), 2);
+
+        assert!(client.remove_cookie(&list[0]));
+        assert_eq!(client.cookies_for("https://api.dev/orders").as_deref(), Some("theme=dark"));
+        client.clear_cookies();
+        assert!(client.list_cookies().is_empty());
+        assert_eq!(client.cookies_for("https://api.dev/orders"), None);
+    }
 
     #[test]
     fn small_bodies_stay_in_memory() {

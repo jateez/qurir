@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use gpui::{canvas, div, prelude::*, px, rgb, Bounds, Div, HighlightStyle, Pixels, Point, SharedString, StyledText};
 use qurir_core::highlight::{highlight_line, Language, LineState, Spans, Token};
+use qurir_core::vars::Vars;
 use qurir_vim::{Editor, Mode, Pos};
 
 use crate::theme::Theme;
@@ -18,6 +19,73 @@ const MAX_COLS: usize = 2_000;
 const MENU_ROWS: usize = 8;
 /// Monospace advance as a share of the font size (Lilex, Consolas, Cascadia ≈ 0.6).
 const CHAR_WIDTH: f32 = 0.6;
+/// Table columns: the checkbox, the remove button, and a cell's inner padding.
+const CHECK_W: f32 = 28.;
+const REMOVE_W: f32 = 26.;
+const CELL_PAD: f32 = 6.;
+
+/// Show the text as a key/value table: one row per line, split at
+/// `separator`. A `#` line is a row switched off. The text stays the
+/// source, so vim, undo and completion work in the cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Table {
+    pub separator: char,
+    /// The names are given (auth fields): no checkbox, add or remove.
+    pub fixed_names: bool,
+    pub name_title: &'static str,
+    pub value_title: &'static str,
+    pub add_hint: &'static str,
+}
+
+/// What a click on a table lands on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableHit {
+    /// The checkbox of line n.
+    Toggle(usize),
+    /// The remove button of line n.
+    Remove(usize),
+    /// The "add" row.
+    Add,
+    /// The value cell of a line with no separator yet.
+    StartValue(usize),
+    /// Text in a cell.
+    Text(Pos),
+}
+
+/// Where a table row's parts are, in char columns.
+struct Cells {
+    disabled: bool,
+    has_separator: bool,
+    name: (usize, usize),
+    value: (usize, usize),
+}
+
+impl Cells {
+    fn of(line: &str, separator: char) -> Self {
+        let chars: Vec<char> = line.chars().collect();
+        let skip_spaces = |mut i: usize| {
+            while chars.get(i) == Some(&' ') {
+                i += 1;
+            }
+            i
+        };
+        let mut i = skip_spaces(0);
+        let disabled = chars.get(i) == Some(&'#');
+        if disabled {
+            i = skip_spaces(i + 1);
+        }
+        let len = chars.len();
+        match chars[i..].iter().position(|&c| c == separator) {
+            Some(p) => Self { disabled, has_separator: true, name: (i, i + p), value: (skip_spaces(i + p + 1), len) },
+            None => Self { disabled, has_separator: false, name: (i, len), value: (len, len) },
+        }
+    }
+
+    /// Whether a cursor at `col` is drawn in the value cell.
+    fn cursor_in_value(&self, col: usize) -> bool {
+        self.has_separator && col >= self.value.0
+    }
+}
 
 pub struct TextPane {
     pub editor: Editor,
@@ -26,6 +94,10 @@ pub struct TextPane {
     pub single_line: bool,
     /// Long lines continue on the next rows instead of scrolling sideways.
     pub wrap: bool,
+    /// Drawn as a key/value table instead of lines.
+    pub table: Option<Table>,
+    /// Pixels across, from the last [`TextPane::fit`].
+    width: f32,
     /// Characters that fit across, from the last [`TextPane::fit`].
     cols: usize,
     /// With `wrap`, the first row of the top line that is shown (a line can
@@ -71,6 +143,8 @@ pub struct Look<'a> {
     pub cursor_on: bool,
     pub relative_numbers: bool,
     pub flash: Option<(Pos, Pos)>,
+    /// Defined variables: a `{{name}}` not in here shows in the error colour.
+    pub vars: Option<&'a Vars>,
 }
 
 impl TextPane {
@@ -92,6 +166,8 @@ impl TextPane {
             language,
             single_line,
             wrap: false,
+            table: None,
+            width: 400.,
             cols: 80,
             top_row: 0,
             top_line: 0,
@@ -101,7 +177,7 @@ impl TextPane {
     }
 
     fn wrapping(&self) -> bool {
-        self.wrap && !self.single_line
+        self.wrap && !self.single_line && self.table.is_none()
     }
 
     /// Screen rows line `n` takes.
@@ -150,6 +226,13 @@ impl TextPane {
     /// The text position under a window point, if the pane has been drawn.
     /// Points past a line's end land on its end; below the text, on the last line.
     pub fn position_at(&self, point: Point<Pixels>) -> Option<Pos> {
+        if self.table.is_some() && !self.single_line {
+            return match self.table_hit(point)? {
+                TableHit::Text(pos) => Some(pos),
+                TableHit::StartValue(n) => Some(Pos::new(n, self.editor.buffer.line_len(n))),
+                _ => None,
+            };
+        }
         let layout = self.layout.get()?;
         let y = f32::from(point.y - layout.bounds.origin.y);
         let x = f32::from(point.x - layout.bounds.origin.x) - layout.text_left;
@@ -184,6 +267,15 @@ impl TextPane {
 
     /// Size the editor's view from the pixels the pane gets.
     pub fn fit(&mut self, width: f32, lines: usize, font_size: f32) {
+        self.width = width;
+        if self.table.is_some() && !self.single_line {
+            // A header row on top and the "add" row under the rows; cells
+            // scroll themselves, so the editor never scrolls sideways.
+            self.top_row = 0;
+            self.editor.set_view_cols(usize::MAX / 4);
+            self.editor.set_view_lines(lines.saturating_sub(2).max(1));
+            return;
+        }
         let estimate = font_size * CHAR_WIDTH;
         let gutter = if self.single_line { 0. } else { self.gutter_chars() as f32 * estimate + 8. };
         // The measured width from the last frame, once there is one.
@@ -229,6 +321,9 @@ impl TextPane {
     }
 
     pub fn render(&self, look: &Look) -> Div {
+        if self.table.is_some() && !self.single_line {
+            return self.render_table(look);
+        }
         let gutter = !self.single_line;
         let gutter_chars = self.gutter_chars();
         let char_w = look.font_size * CHAR_WIDTH;
@@ -245,22 +340,8 @@ impl TextPane {
             line.child(self.line_text(n, row, look))
         });
 
-        // Record where the text lands, for mouse clicks. Costs one cached
-        // font lookup per frame.
-        let layout = self.layout.clone();
-        let (font, font_size, line_height) = (look.font.clone(), look.font_size, look.line_height);
         let text_left = if gutter { gutter_chars as f32 * char_w + 8. } else { 0. };
-        let measure = canvas(
-            move |bounds, window, _| {
-                let text = window.text_system();
-                let id = text.resolve_font(&gpui::font(font));
-                let char_width = text.advance(id, px(font_size), 'm').map_or(font_size * CHAR_WIDTH, |s| f32::from(s.width));
-                layout.set(Some(Layout { bounds, text_left, line_height, char_width }));
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full();
+        let measure = self.measure(look, text_left);
 
         let mut area = div()
             .relative()
@@ -300,38 +381,85 @@ impl TextPane {
             .child(label.to_string())
     }
 
+    /// Records where the text lands, for mouse clicks. Costs one cached
+    /// font lookup per frame.
+    fn measure(&self, look: &Look, text_left: f32) -> gpui::Canvas<()> {
+        let layout = self.layout.clone();
+        let (font, font_size, line_height) = (look.font.clone(), look.font_size, look.line_height);
+        canvas(
+            move |bounds, window, _| {
+                let text = window.text_system();
+                let id = text.resolve_font(&gpui::font(font));
+                let char_width = text.advance(id, px(font_size), 'm').map_or(font_size * CHAR_WIDTH, |s| f32::from(s.width));
+                layout.set(Some(Layout { bounds, text_left, line_height, char_width }));
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+
     /// One screen row of line `n` (`row` > 0 only when wrapping) as runs of
     /// same-styled text, plus the cursor.
     fn line_text(&self, n: usize, row: usize, look: &Look) -> Div {
+        let left = self.row_start(row);
+        let width = self.cols.min(MAX_COLS);
+        // Unwrapped, one more character is drawn so a cut glyph shows at the edge.
+        let drawn = if self.wrapping() { width } else { width + 1 };
+        let cursor = self.editor.cursor();
+        let cursor_at = (look.focused && look.cursor_on && cursor.line == n).then_some(cursor.col);
+        let len = self.editor.buffer.line_len(n);
+        let mut pieces = self.pieces(n, left, drawn, len, look, cursor_at);
+        if len == 0 && in_range(self.editor.selection(), Pos::new(n, 0)) && cursor_at.is_none() {
+            push_char(&mut pieces, ' ', look.theme.fg, Some(look.theme.selection));
+        }
+        draw_pieces(pieces, look)
+    }
+
+    /// Up to `count` characters of line `n` from column `from`, coloured,
+    /// with search matches, selection, yank flash, unknown `{{variables}}`
+    /// and the cursor (at column `cursor_at`, also just past the end).
+    /// Only that slice is walked, however long the line is.
+    fn pieces(&self, n: usize, from: usize, count: usize, end: usize, look: &Look, cursor_at: Option<usize>) -> Vec<Piece> {
         let theme = look.theme;
         let editor = &self.editor;
         let line = editor.buffer.line(n);
         let spans = self.spans(n);
-        let mode = editor.mode();
-        let cursor = editor.cursor();
-        let show_cursor = look.focused && look.cursor_on;
         let selection = editor.selection();
-        let bar_cursor = matches!(mode, Mode::Insert);
-        let left = self.row_start(row);
-        let width = self.cols.min(MAX_COLS);
-        let wrapping = self.wrapping();
-        // Unwrapped, one more character is drawn so a cut glyph shows at the edge.
-        let drawn = if wrapping { width } else { width + 1 };
-        // Only the visible slice is walked, however long the line is.
-        let start = editor.buffer.byte_index(n, left);
+        let bar_cursor = matches!(editor.mode(), Mode::Insert);
+        let start = editor.buffer.byte_index(n, from);
         let visible = &line[start..];
-        let matches = search_matches(visible, editor.search_pattern(), width);
+        let matches = search_matches(visible, editor.search_pattern(), count);
 
         let mut pieces: Vec<Piece> = Vec::new();
         let mut span = spans.partition_point(|s| s.1 <= start).min(spans.len().saturating_sub(1));
-        for (i, (offset, ch)) in visible.char_indices().take(drawn).enumerate() {
-            let (col, byte) = (left + i, start + offset);
+        // Whether the current `{{variable}}` span has no value (worked out
+        // once per span, not per character).
+        let mut unknown: Option<(usize, bool)> = None;
+        let mut drawn = 0;
+        for (i, (offset, ch)) in visible.char_indices().take(count).enumerate() {
+            let (col, byte) = (from + i, start + offset);
             while span + 1 < spans.len() && spans[span].1 <= byte {
                 span += 1;
             }
             let token = spans.get(span).map_or(Token::Plain, |s| s.2);
             let pos = Pos::new(n, col);
             let mut fg = token_color(theme, token);
+            if token == Token::Variable {
+                if let (Some(vars), Some(&(s, e, _))) = (look.vars, spans.get(span)) {
+                    let missing = match unknown {
+                        Some((at, missing)) if at == span => missing,
+                        _ => {
+                            let missing = !is_known(variable_name(&line[s..e]), vars);
+                            unknown = Some((span, missing));
+                            missing
+                        }
+                    };
+                    if missing {
+                        fg = theme.error;
+                    }
+                }
+            }
             let mut bg = None;
             if matches.iter().any(|&(s, e)| s <= i && i < e) {
                 bg = Some(theme.search_match);
@@ -344,43 +472,284 @@ impl TextPane {
                 bg = Some(theme.yank);
                 fg = theme.bg;
             }
-            if show_cursor && !bar_cursor && pos == cursor {
-                bg = Some(theme.cursor);
-                fg = theme.bg;
-            }
-            if show_cursor && bar_cursor && pos == cursor {
-                pieces.push(Piece::Bar);
+            if cursor_at == Some(col) {
+                if bar_cursor {
+                    pieces.push(Piece::Bar);
+                } else {
+                    bg = Some(theme.cursor);
+                    fg = theme.bg;
+                }
             }
             push_char(&mut pieces, ch, fg, bg);
+            drawn = i + 1;
         }
-
-        // The cursor or a line selection past the last character.
-        let len = editor.buffer.line_len(n);
-        let end_visible = if wrapping { row + 1 == self.rows_of(n) } else { (left..=left + width).contains(&len) };
-        if show_cursor && end_visible && cursor == Pos::new(n, len) {
+        // The cursor just past the last character, when that is the end
+        // of what this slice shows (a wrapped row hands it to the next row).
+        if cursor_at == Some(from + drawn) && from + drawn == end {
             if bar_cursor {
                 pieces.push(Piece::Bar);
             } else {
                 push_char(&mut pieces, ' ', theme.bg, Some(theme.cursor));
             }
-        } else if len == 0 && in_range(selection, Pos::new(n, 0)) {
-            push_char(&mut pieces, ' ', theme.fg, Some(theme.selection));
         }
+        pieces
+    }
 
-        // One styled-text element per line (a few more only around an insert
-        // cursor): far less layout work than an element per coloured run.
-        div().flex().flex_row().children(pieces.into_iter().map(|piece| {
-            match piece {
-                Piece::Text { text, runs } => styled_text(text, runs).into_any_element(),
-                // A zero-width anchor so the bar doesn't push text sideways.
-                Piece::Bar => div()
-                    .relative()
-                    .w(px(0.))
-                    .h(px(look.line_height))
-                    .child(div().absolute().w(px(2.)).h_full().bg(rgb(theme.cursor)))
-                    .into_any_element(),
+    // ============================================================ table
+
+    /// Rows that fit under the header and above the "add" row.
+    fn table_rows(&self) -> std::ops::Range<usize> {
+        let top = self.editor.scroll_top();
+        top..(top + self.editor.view_lines()).min(self.editor.buffer.line_count())
+    }
+
+    fn name_width(&self) -> f32 {
+        ((self.width - CHECK_W - REMOVE_W) * 0.38).max(80.)
+    }
+
+    /// Characters that fit in a cell `width` pixels wide.
+    fn cell_chars(&self, width: f32) -> usize {
+        let char_w = self.layout.get().map_or(14. * CHAR_WIDTH, |l| l.char_width).max(1.);
+        (((width - 2. * CELL_PAD) / char_w).floor() as usize).max(1)
+    }
+
+    /// Where a cell's text starts showing: past its start only when the
+    /// cursor is in it and would be off the edge.
+    fn cell_scroll(&self, n: usize, cells: &Cells, value: bool, capacity: usize) -> usize {
+        let cursor = self.editor.cursor();
+        let (start, _) = if value { cells.value } else { cells.name };
+        if cursor.line != n || cells.cursor_in_value(cursor.col) != value {
+            return start;
+        }
+        start + cursor.col.saturating_sub(start).saturating_sub(capacity.saturating_sub(1))
+    }
+
+    fn render_table(&self, look: &Look) -> Div {
+        let Some(table) = self.table else { return div() };
+        let theme = look.theme;
+        let lh = look.line_height;
+        let name_w = self.name_width();
+        let value_w = (self.width - CHECK_W - REMOVE_W - name_w).max(40.);
+        let (name_cap, value_cap) = (self.cell_chars(name_w), self.cell_chars(value_w));
+        let cursor = self.editor.cursor();
+        let show_cursor = look.focused && look.cursor_on;
+        let ui = look.font_size;
+
+        let header = div()
+            .flex()
+            .h(px(lh))
+            .text_color(rgb(theme.muted))
+            .border_b_1()
+            .border_color(rgb(theme.border))
+            .child(div().w(px(CHECK_W)).flex_shrink_0())
+            .child(div().w(px(name_w)).flex_shrink_0().px(px(CELL_PAD)).child(table.name_title))
+            .child(div().flex_1().px(px(CELL_PAD)).child(table.value_title));
+
+        let rows = self.table_rows().map(|n| {
+            let cells = Cells::of(self.editor.buffer.line(n), table.separator);
+            let cursor_col = (show_cursor && cursor.line == n).then_some(cursor.col);
+            let cell = |value: bool, capacity: usize| {
+                let from = self.cell_scroll(n, &cells, value, capacity);
+                let (_, end) = if value { cells.value } else { cells.name };
+                // The cursor in this cell; on the gap between the parts it
+                // shows at the end of the name.
+                let at = cursor_col.filter(|&c| cells.cursor_in_value(c) == value).map(|c| c.clamp(from, end.max(from)));
+                let mut pieces = self.pieces(n, from, end.saturating_sub(from).min(capacity + 1), end, look, at);
+                if cells.disabled {
+                    for piece in &mut pieces {
+                        if let Piece::Text { runs, .. } = piece {
+                            runs.iter_mut().filter(|r| r.bg.is_none()).for_each(|r| r.fg = theme.muted);
+                        }
+                    }
+                }
+                draw_pieces(pieces, look)
+            };
+            let checkbox = if cells.disabled {
+                div().size(px(ui - 1.)).rounded(px(3.)).border_1().border_color(rgb(theme.muted))
+            } else {
+                div()
+                    .size(px(ui - 1.))
+                    .rounded(px(3.))
+                    .bg(rgb(theme.accent))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::icons::Icon::Check.draw(ui - 4., theme.bg))
+            };
+            div()
+                .group("kv-row")
+                .flex()
+                .h(px(lh))
+                .border_b_1()
+                .border_color(rgb(theme.border))
+                .when(cursor.line == n && look.focused, |d| d.bg(rgb(theme.surface)))
+                .child(
+                    div()
+                        .w(px(CHECK_W))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(!table.fixed_names, |d| d.child(checkbox)),
+                )
+                .child(
+                    div()
+                        .w(px(name_w))
+                        .flex_shrink_0()
+                        .px(px(CELL_PAD))
+                        .overflow_hidden()
+                        .border_r_1()
+                        .border_color(rgb(theme.border))
+                        .when(table.fixed_names, |d| d.text_color(rgb(theme.muted)))
+                        .child(cell(false, name_cap)),
+                )
+                .child(div().flex_1().min_w(px(0.)).px(px(CELL_PAD)).overflow_hidden().child(cell(true, value_cap)))
+                .child(
+                    div()
+                        .w(px(REMOVE_W))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(0.)
+                        .when(!table.fixed_names, |d| {
+                            d.group_hover("kv-row", |s| s.opacity(1.)).child(crate::icons::Icon::X.draw(ui - 2., theme.muted))
+                        }),
+                )
+        });
+        let rows: Vec<Div> = rows.collect();
+
+        let add = (!table.fixed_names).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .h(px(lh))
+                .text_color(rgb(theme.muted))
+                .child(
+                    div().w(px(CHECK_W)).flex_shrink_0().flex().justify_center().child(crate::icons::Icon::Plus.draw(ui - 2., theme.muted)),
+                )
+                .child(div().px(px(CELL_PAD)).child(table.add_hint))
+        });
+
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .overflow_hidden()
+            .font_family(look.font.clone())
+            .text_size(px(look.font_size))
+            .line_height(px(lh))
+            .text_color(rgb(theme.fg))
+            .child(self.measure(look, 0.))
+            .child(header)
+            .children(rows)
+            .children(add)
+    }
+
+    /// What a click in table mode lands on.
+    pub fn table_hit(&self, point: Point<Pixels>) -> Option<TableHit> {
+        let table = self.table?;
+        let layout = self.layout.get()?;
+        let x = f32::from(point.x - layout.bounds.origin.x);
+        let y = f32::from(point.y - layout.bounds.origin.y) - layout.line_height;
+        if y < 0. {
+            return None;
+        }
+        let rows = self.table_rows();
+        let n = rows.start + (y / layout.line_height).floor() as usize;
+        if n >= rows.end {
+            let on_add = n == rows.end && rows.end == self.editor.buffer.line_count();
+            return (on_add && !table.fixed_names).then_some(TableHit::Add);
+        }
+        let name_w = self.name_width();
+        let width = f32::from(layout.bounds.size.width);
+        if x < CHECK_W {
+            return (!table.fixed_names).then_some(TableHit::Toggle(n));
+        }
+        if x >= width - REMOVE_W {
+            return (!table.fixed_names).then_some(TableHit::Remove(n));
+        }
+        let cells = Cells::of(self.editor.buffer.line(n), table.separator);
+        let in_value = x >= CHECK_W + name_w || table.fixed_names;
+        if in_value && !cells.has_separator {
+            return Some(TableHit::StartValue(n));
+        }
+        let (cell_x, cell_w) = if in_value { (CHECK_W + name_w, width - CHECK_W - REMOVE_W - name_w) } else { (CHECK_W, name_w) };
+        let from = self.cell_scroll(n, &cells, in_value, self.cell_chars(cell_w));
+        let (_, end) = if in_value { cells.value } else { cells.name };
+        let col = from + ((x - cell_x - CELL_PAD).max(0.) / layout.char_width).round() as usize;
+        Some(TableHit::Text(Pos::new(n, col.min(end))))
+    }
+
+    /// Tab in a table: name → value → the next row (a new one after the
+    /// last). Shift-Tab goes back. `false` when there's nowhere to go, so
+    /// Tab can leave the table.
+    pub fn table_tab(&mut self, forward: bool) -> bool {
+        let Some(table) = self.table else { return false };
+        let cursor = self.editor.cursor();
+        let n = cursor.line;
+        let cells = Cells::of(self.editor.buffer.line(n), table.separator);
+        let in_value = cells.cursor_in_value(cursor.col) || table.fixed_names;
+        let last = self.editor.buffer.last_line();
+        let row_end = |pane: &Self, n: usize, value: bool| {
+            let c = Cells::of(pane.editor.buffer.line(n), table.separator);
+            Pos::new(n, if value { c.value.1 } else { c.name.1 })
+        };
+        match (forward, in_value) {
+            (true, false) => self.start_value(n),
+            (true, true) if n < last => {
+                let next = row_end(self, n + 1, table.fixed_names);
+                self.editor.set_cursor(next);
             }
-        }))
+            (true, true) if !table.fixed_names => self.editor.append_line(""),
+            (false, true) if !table.fixed_names && cells.has_separator => self.editor.set_cursor(Pos::new(n, cells.name.1)),
+            (false, _) if n > 0 => {
+                let prev = row_end(self, n - 1, true);
+                self.editor.set_cursor(prev);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Put the cursor in row `n`'s value, adding the separator first if the
+    /// row has none yet (`name` → `name: `).
+    pub fn start_value(&mut self, n: usize) {
+        let Some(table) = self.table else { return };
+        let line = self.editor.buffer.line(n).to_string();
+        if !Cells::of(&line, table.separator).has_separator {
+            let separator = if table.separator == ':' { ": " } else { "=" };
+            self.editor.set_line(n, &format!("{}{separator}", line.trim_end()));
+        }
+        self.editor.set_cursor(Pos::new(n, self.editor.buffer.line_len(n)));
+    }
+
+    /// A row's checkbox: `# ` in front switches it off.
+    pub fn toggle_row(&mut self, n: usize) {
+        let line = self.editor.buffer.line(n);
+        let trimmed = line.trim_start();
+        let toggled = match trimmed.strip_prefix('#') {
+            Some(rest) => rest.trim_start().to_string(),
+            None if trimmed.is_empty() => return,
+            None => format!("# {trimmed}"),
+        };
+        self.editor.set_line(n, &toggled);
+    }
+
+    /// The `{{variable}}` under a window point, if any.
+    pub fn variable_at(&self, point: Point<Pixels>) -> Option<String> {
+        let pos = self.position_at(point)?;
+        let line = self.editor.buffer.line(pos.line);
+        let byte = self.editor.buffer.byte_index(pos.line, pos.col);
+        // `position_at` lands past the end on short lines; that's no variable.
+        if pos.col >= self.editor.buffer.line_len(pos.line) {
+            return None;
+        }
+        self.spans(pos.line)
+            .iter()
+            .find(|&&(s, e, token)| token == Token::Variable && s <= byte && byte < e)
+            .map(|&(s, e, _)| variable_name(&line[s..e]).to_string())
     }
 
     fn completion_menu(&self, look: &Look, rows: &[(usize, usize)], gutter_chars: usize, char_w: f32) -> Option<Div> {
@@ -488,6 +857,30 @@ fn search_matches(line: &str, pattern: Option<&str>, upto: usize) -> Vec<(usize,
         }
     }
     found
+}
+
+/// One styled-text element per run of pieces (a few more only around an
+/// insert cursor): far less layout work than an element per coloured run.
+fn draw_pieces(pieces: Vec<Piece>, look: &Look) -> Div {
+    let cursor = look.theme.cursor;
+    let height = look.line_height;
+    div().flex().flex_row().children(pieces.into_iter().map(move |piece| match piece {
+        Piece::Text { text, runs } => styled_text(text, runs).into_any_element(),
+        // A zero-width anchor so the bar doesn't push text sideways.
+        Piece::Bar => {
+            div().relative().w(px(0.)).h(px(height)).child(div().absolute().w(px(2.)).h_full().bg(rgb(cursor))).into_any_element()
+        }
+    }))
+}
+
+/// `{{ token }}` → `token`.
+pub fn variable_name(placeholder: &str) -> &str {
+    placeholder.trim_start_matches('{').trim_end_matches('}').trim()
+}
+
+/// Dynamic values (`$uuid`) always have one.
+fn is_known(name: &str, vars: &Vars) -> bool {
+    name.starts_with('$') || vars.contains_key(name)
 }
 
 fn in_range(range: Option<(Pos, Pos)>, pos: Pos) -> bool {

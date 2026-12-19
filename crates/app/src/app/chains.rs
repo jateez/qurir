@@ -86,7 +86,7 @@ impl Qurir {
         let text = chain_report(&run.name, run.total, &steps, &secrets, true);
         let failed = steps.iter().any(|s| !s.ok());
         let line = format!("Chain {}  ·  {ok}/{} ok", run.name, run.total);
-        self.status_line = Some((if failed { 500 } else { 200 }, line));
+        self.status_line = Some(StatusInfo::new(if failed { 500 } else { 200 }, line));
         self.response.editor.set_text(&text);
         self.response.language = Language::Plain;
     }

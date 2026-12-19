@@ -76,8 +76,11 @@ impl Qurir {
         }
 
         let res = &exec.response;
-        self.status_line =
-            Some((res.status, format!("{} {}  ·  {} ms  ·  {}", res.status, res.reason, res.elapsed.as_millis(), human_size(res.size()))));
+        self.status_line = Some(StatusInfo {
+            timing: Some((res.elapsed, res.waiting)),
+            size: Some(res.size()),
+            ..StatusInfo::new(res.status, format!("{} {}", res.status, res.reason).trim_end().to_string())
+        });
         let shown = shown.unwrap_or(Shown { text: String::new(), language: Language::Plain });
         self.response.editor.set_text(&shown.text);
         self.response.language = shown.language;
@@ -204,8 +207,8 @@ impl Qurir {
         self.response.language = language_for(kind);
         let headers: Vec<(String, String)> = response.headers.iter().map(|kv| (kv.name.clone(), kv.value.clone())).collect();
         self.response_headers.editor.set_text(&headers_text(&headers));
-        let status = if response.status == 0 { "response".to_string() } else { response.status.to_string() };
-        self.status_line = Some((response.status, format!("{status}  ·  pasted with the curl command")));
+        let status = if response.status == 0 { "Response".to_string() } else { response.status.to_string() };
+        self.status_line = Some(StatusInfo::new(response.status, status).note("pasted with the curl command"));
         self.last = None;
     }
     pub(super) fn save_sample(&mut self, name: Option<&str>) -> Result<String> {
@@ -236,7 +239,8 @@ impl Qurir {
         self.response.language = language_for(kind);
         let headers: Vec<(String, String)> = sample.response.headers.iter().map(|kv| (kv.name.clone(), kv.value.clone())).collect();
         self.response_headers.editor.set_text(&headers_text(&headers));
-        self.status_line = Some((sample.response.status, format!("{}  ·  sample \"{}\"", sample.response.status, sample.name)));
+        self.status_line =
+            Some(StatusInfo::new(sample.response.status, sample.response.status.to_string()).note(format!("sample \"{}\"", sample.name)));
         self.last = None;
     }
 
@@ -248,7 +252,10 @@ impl Qurir {
         self.response_headers.editor.set_text(&headers_text(&entry.response_headers));
         let s = &entry.summary;
         let status = s.status.unwrap_or(0);
-        self.status_line = Some((status, format!("{status}  ·  {} ms  ·  from history: {} {}", s.elapsed_ms, s.method, s.url)));
+        self.status_line = Some(StatusInfo {
+            timing: Some((Duration::from_millis(s.elapsed_ms.max(0) as u64), Duration::ZERO)),
+            ..StatusInfo::new(status, status.to_string()).note(format!("from history: {} {}", s.method, s.url))
+        });
         self.last = None;
     }
 }

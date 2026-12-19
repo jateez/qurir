@@ -203,6 +203,7 @@ mod tests {
             headers: vec![],
             body: ResponseBody::Memory(b"ok".to_vec()),
             elapsed: Default::default(),
+            waiting: Default::default(),
             final_url: String::new(),
         };
         let id = history.record("auth/login", &req, &res, &["secret-token".into()]).unwrap();
