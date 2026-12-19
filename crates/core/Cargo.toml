@@ -1,0 +1,35 @@
+[package]
+name = "qurir-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+regex = "1"
+walkdir = "2"
+uuid = { version = "1", features = ["v4", "v7"] }
+rand = "0.9"
+shell-words = "1"
+base64 = "0.22"
+sha2 = "0.10"
+hmac = "0.12"
+md-5 = "0.10"
+hex = "0.4"
+urlencoding = "2"
+rhai = { version = "1.27", features = ["serde"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+tempfile = "3"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "native-tls", "multipart", "cookies", "gzip", "charset", "http2"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["linux-native"] }
+
+[lints]
+workspace = true

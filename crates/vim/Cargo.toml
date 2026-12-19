@@ -1,0 +1,12 @@
+[package]
+name = "qurir-vim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A small, UI-free vim editing engine: modes, motions, operators, text objects, registers, undo."
+
+[dependencies]
+regex = "1"
+
+[lints]
+workspace = true

@@ -1,0 +1,122 @@
+# qurir
+
+A small, offline, keyboard-first API client. Native Windows app written in Rust
+with [GPUI](https://gpui.rs), with vim editing everywhere.
+
+No accounts, no cloud, no telemetry. Your requests are plain YAML files in a
+folder you can keep in git.
+
+## What it does
+
+- **Requests:** method, URL, headers, params, and bodies (JSON, text, XML, HTML,
+  form, multipart with `name=@path` file uploads). Responses are pretty-printed
+  and coloured. Large and binary responses are written to disk.
+- **Workspaces:** a folder of requests in the OpenCollection format, so the
+  same folder opens in Bruno or Vector. Postman collections and environments
+  can be imported.
+- **Environments and variables:** `{{baseUrl}}`, plus `{{$uuid}}`,
+  `{{$timestamp}}` and `{{$randomInt}}`. Secrets live in the Windows credential
+  store, never in the workspace, and are masked on screen and in logs.
+- **Chains:** run requests in order. Each step can **capture** values from the
+  response (a token, an ID) into variables for the next step, and cookies carry
+  across, so a login flow is one command.
+- **Samples:** save a request and its response for reference.
+- **History:** every send is kept, without auth headers or cookies.
+- **curl:** copy any request as curl, or paste a curl command to fill one in.
+- **Scripts:** optional [Rhai](https://rhai.rs) scripts before a request and
+  after the response. Off until you `:trust` the workspace.
+- **WSL-friendly:** paths like `/home/you/...`, `/mnt/c/...` and `wsl:~/...`
+  work anywhere a path is asked for. The distro and home are settings.
+
+## Keys
+
+The usual vim modes, motions, text objects (`ciw`, `vi{`, `dit`, `yap`, ...),
+`.` repeat, macros, the jump list, `/` search and `:s`. Yanks go to the
+Windows clipboard. `=` formats JSON or HTML in place.
+
+| Key | Does |
+|---|---|
+| `Ctrl-Enter` | Send |
+| `Ctrl-s` | Save |
+| `Ctrl-h/j/k/l` | Move between panes |
+| `Tab` / `Shift-Tab` | Next / previous tab |
+| `␣ff` | Find a request (fuzzy: name, folder, method, URL) |
+| `␣fa` | Find a request in every recent workspace |
+| `␣fw` | Switch workspace |
+| `␣fc` | Run a chain |
+| `␣fe` `␣fv` `␣fh` `␣fs` `␣ft` | Environment, variables, history, samples, theme |
+| `␣,` | Settings |
+| `␣e` | Show or hide the sidebar |
+| `␣yc` / `␣yr` | Copy as curl / copy the response |
+| `Ctrl-n` / `Ctrl-p` | Complete words, variables and header names |
+
+`␣` is the space bar in normal mode. The mouse works too: click to place the
+cursor, double-click for a word, drag to select.
+
+### Commands
+
+`:` opens the command line. Tab completes commands, names and paths.
+
+`:open` `:new` `:write` `:send` `:cancel` `:chain` `:env` `:let` `:unlet`
+`:body` `:curl` `:import` `:sample` `:saveas` `:edit` `:theme` `:mode` `:font`
+`:fontsize` `:wrap` `:settings` `:reload` `:trust` `:untrust` `:wsl` `:log`
+`:help` `:quit`
+
+## Settings
+
+Everything is in `%APPDATA%\qurir\settings.toml`. The settings screen (`␣,`)
+covers the options people change often: theme and light/dark mode, font, line
+numbers, wrapping, the yank flash, cursor blink, suggestions, request timeout,
+redirects, certificate checks and the WSL distro.
+
+The app remembers the window size, open request, environment and pane between
+runs (`session.toml`, next to the settings). Errors are logged to
+`%LOCALAPPDATA%\qurir\qurir.log` (`:log` opens it).
+
+## Building
+
+The source lives in WSL; the app is built for Windows.
+
+**Windows** (needs Rust with the MSVC toolchain and the Visual Studio Build
+Tools):
+
+```powershell
+powershell -File \\wsl.localhost\Ubuntu\home\<you>\...\scripts\build-windows.ps1            # release build
+powershell -File ...\scripts\build-windows.ps1 -Mode test   # app tests
+powershell -File ...\scripts\build-windows.ps1 -Mode clippy
+```
+
+The build output goes to `%LOCALAPPDATA%\qurir-build\target`, not the WSL
+folder, for speed. The app is then at
+`%LOCALAPPDATA%\qurir-build\target\release\qurir.exe`.
+
+**WSL** (needs GPUI's system packages: `pkg-config clang libxkbcommon-x11-dev
+libx11-xcb-dev libzstd-dev libfontconfig1-dev libwayland-dev libvulkan-dev`):
+
+```sh
+cargo test --workspace     # every test, the window tests included
+cargo clippy --workspace --all-targets
+cargo fmt --all
+scripts/leak-check.sh      # LeakSanitizer; add --miri for Miri on the vim crate
+cargo run -p qurir-vim --release --example perf_probe
+```
+
+## Layout
+
+| Crate | What it is |
+|---|---|
+| `crates/core` (`qurir-core`) | The engine, no UI: workspaces, variables, HTTP, scripts, chains, history, curl and Postman. |
+| `crates/vim` (`qurir-vim`) | The vim editor, no UI: buffer, modes, motions, undo, completion. |
+| `crates/app` (`qurir`) | The GPUI window. Draws the state and passes keys to the other two. |
+
+The engine and editor are tested without a window. The app's tests drive the
+real window headlessly against a local test server, then check that nothing
+it created outlives it.
+
+## Security
+
+- Scripts don't run until you `:trust` a workspace.
+- Request names can't write outside the workspace folder.
+- `gx` only opens `http` and `https` links.
+- TLS certificates are checked unless you turn it off.
+- `unsafe` code is forbidden in all three crates.

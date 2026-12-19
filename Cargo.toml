@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/vim", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml_ng = "0.10"
+
+# Lint rules for every crate (each opts in with `[lints] workspace = true`).
+# `cargo clippy --workspace` should stay at zero warnings.
+[workspace.lints.rust]
+# No `unsafe` in qurir's own code; dependencies are vetted separately.
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+print_stdout = "warn"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+# Overflow checks stay on: a wrong size is a bug, not a wraparound.
+overflow-checks = true

@@ -1,0 +1,25 @@
+[package]
+name = "qurir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+qurir-core = { path = "../core" }
+qurir-vim = { path = "../vim" }
+toml = "0.9"
+dirs = "6"
+log = "0.4"
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+gpui = "0.3"
+gpui_platform = "0.3"
+
+[dev-dependencies]
+# Headless windows and entity leak detection for the window tests.
+gpui = { version = "0.3", features = ["test-support", "leak-detection"] }
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -1,0 +1,181 @@
+//! The settings screen: only the options worth changing often. Everything
+//! else lives in `settings.toml` (`:settings file`).
+//!
+//! j/k move, h/l (or Enter/Space) change, Esc closes. Text values like the
+//! font open the command line pre-filled, so typing works like everywhere else.
+
+use crate::settings::{Settings, ThemeMode};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Row {
+    Appearance,
+    DarkTheme,
+    LightTheme,
+    Font,
+    FontSize,
+    RelativeNumbers,
+    Wrap,
+    HighlightYank,
+    CursorBlink,
+    AutoComplete,
+    Timeout,
+    FollowRedirects,
+    InvalidCerts,
+    WslDistro,
+}
+
+pub const ROWS: &[Row] = &[
+    Row::Appearance,
+    Row::DarkTheme,
+    Row::LightTheme,
+    Row::Font,
+    Row::FontSize,
+    Row::RelativeNumbers,
+    Row::Wrap,
+    Row::HighlightYank,
+    Row::CursorBlink,
+    Row::AutoComplete,
+    Row::Timeout,
+    Row::FollowRedirects,
+    Row::InvalidCerts,
+    Row::WslDistro,
+];
+
+/// What changing a row asks the app to do besides editing the settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Follow {
+    /// Settings changed; save and re-apply them.
+    Apply,
+    /// Open the theme picker.
+    PickTheme,
+    /// Open the command line with this text typed.
+    Prompt(String),
+}
+
+impl Row {
+    pub fn section(self) -> Option<&'static str> {
+        match self {
+            Row::Appearance => Some("Look"),
+            Row::RelativeNumbers => Some("Editing"),
+            Row::Timeout => Some("Requests"),
+            Row::WslDistro => Some("WSL"),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Row::Appearance => "Appearance",
+            Row::DarkTheme => "Dark theme",
+            Row::LightTheme => "Light theme",
+            Row::Font => "Font",
+            Row::FontSize => "Font size",
+            Row::RelativeNumbers => "Relative line numbers",
+            Row::Wrap => "Wrap long lines",
+            Row::HighlightYank => "Flash yanked text",
+            Row::CursorBlink => "Blink cursor",
+            Row::AutoComplete => "Suggest while typing",
+            Row::Timeout => "Timeout",
+            Row::FollowRedirects => "Follow redirects",
+            Row::InvalidCerts => "Accept invalid certificates",
+            Row::WslDistro => "Distro",
+        }
+    }
+
+    pub fn value(self, s: &Settings) -> String {
+        let on = |b: bool| if b { "on" } else { "off" }.to_string();
+        match self {
+            Row::Appearance => match s.theme_mode {
+                ThemeMode::System => "follow Windows".into(),
+                ThemeMode::Light => "light".into(),
+                ThemeMode::Dark => "dark".into(),
+            },
+            Row::DarkTheme => s.dark_theme.clone(),
+            Row::LightTheme => s.light_theme.clone(),
+            Row::Font => s.editor_font.clone(),
+            Row::FontSize => format!("{}", s.editor_font_size),
+            Row::RelativeNumbers => on(s.relative_line_numbers),
+            Row::Wrap => on(s.wrap),
+            Row::HighlightYank => on(s.highlight_yank),
+            Row::CursorBlink => on(s.cursor_blink),
+            Row::AutoComplete => on(s.auto_complete),
+            Row::Timeout => format!("{} s", s.request_timeout_secs),
+            Row::FollowRedirects => on(s.follow_redirects),
+            Row::InvalidCerts => {
+                if s.allow_invalid_certs {
+                    "on (dev only)".into()
+                } else {
+                    "off".into()
+                }
+            }
+            Row::WslDistro => s.wsl_distro.clone(),
+        }
+    }
+
+    /// A value that deserves a warning colour.
+    pub fn is_risky(self, s: &Settings) -> bool {
+        self == Row::InvalidCerts && s.allow_invalid_certs
+    }
+
+    /// Change the row: `forward` is l/Enter/Space, otherwise h.
+    pub fn change(self, s: &mut Settings, forward: bool) -> Follow {
+        let step = |v: f32, by: f32, lo: f32, hi: f32| (v + if forward { by } else { -by }).clamp(lo, hi);
+        match self {
+            Row::Appearance => {
+                let modes = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
+                let i = modes.iter().position(|m| *m == s.theme_mode).unwrap_or(0);
+                s.theme_mode = modes[if forward { (i + 1) % 3 } else { (i + 2) % 3 }];
+            }
+            Row::DarkTheme | Row::LightTheme => return Follow::PickTheme,
+            Row::Font => return Follow::Prompt(format!("font {}", s.editor_font)),
+            Row::WslDistro => return Follow::Prompt(format!("wsl distro {}", s.wsl_distro)),
+            Row::FontSize => {
+                s.editor_font_size = step(s.editor_font_size, 1., 8., 40.);
+                s.ui_font_size = s.editor_font_size + 1.;
+            }
+            Row::RelativeNumbers => s.relative_line_numbers = !s.relative_line_numbers,
+            Row::Wrap => s.wrap = !s.wrap,
+            Row::HighlightYank => s.highlight_yank = !s.highlight_yank,
+            Row::CursorBlink => s.cursor_blink = !s.cursor_blink,
+            Row::AutoComplete => s.auto_complete = !s.auto_complete,
+            Row::Timeout => s.request_timeout_secs = step(s.request_timeout_secs as f32, 5., 5., 600.) as u64,
+            Row::FollowRedirects => s.follow_redirects = !s.follow_redirects,
+            Row::InvalidCerts => s.allow_invalid_certs = !s.allow_invalid_certs,
+        }
+        Follow::Apply
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggles_cycles_and_steps() {
+        let mut s = Settings::default();
+        assert_eq!(Row::Appearance.change(&mut s, true), Follow::Apply);
+        assert_eq!(s.theme_mode, ThemeMode::Light);
+        Row::Appearance.change(&mut s, false);
+        Row::Appearance.change(&mut s, false);
+        assert_eq!(s.theme_mode, ThemeMode::Dark);
+
+        Row::FontSize.change(&mut s, true);
+        assert_eq!(s.editor_font_size, 16.);
+        assert_eq!(s.ui_font_size, 17.);
+
+        s.request_timeout_secs = 5;
+        Row::Timeout.change(&mut s, false);
+        assert_eq!(s.request_timeout_secs, 5, "never below 5 s");
+
+        assert!(!Row::InvalidCerts.is_risky(&s));
+        Row::InvalidCerts.change(&mut s, true);
+        assert!(Row::InvalidCerts.is_risky(&s));
+    }
+
+    #[test]
+    fn text_rows_prompt() {
+        let mut s = Settings::default();
+        assert_eq!(Row::Font.change(&mut s, true), Follow::Prompt("font Lilex Nerd Font Mono".into()));
+        assert_eq!(Row::DarkTheme.change(&mut s, true), Follow::PickTheme);
+    }
+}
