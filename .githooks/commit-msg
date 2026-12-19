@@ -1,0 +1,9 @@
+#!/bin/sh
+# The commit message (trailers included) has no word from
+# .git/info/private-words. Comment lines are ignored, as git drops them.
+words="$(git rev-parse --git-dir)/info/private-words"
+[ -s "$words" ] || exit 0
+if grep -v '^#' "$1" | grep -n -i -E -f "$words" >&2; then
+  echo "commit-msg: the message matches .git/info/private-words" >&2
+  exit 1
+fi

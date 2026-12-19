@@ -1,0 +1,85 @@
+# Every push to main and every pull request: format, lint, test on Linux
+# and Windows, and a leak check. The Windows job also builds the app.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Read-only token: CI never writes to the repository.
+permissions:
+  contents: read
+
+# A newer push to the same branch cancels the older run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # GPUI's Linux build needs these (X11/Wayland, fonts, Vulkan), plus OpenSSL for native-tls.
+  LINUX_PACKAGES: pkg-config clang libssl-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev libfontconfig1-dev libwayland-dev libvulkan-dev
+
+jobs:
+  linux:
+    name: Linux · fmt, clippy, tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: System packages
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends $LINUX_PACKAGES
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Clippy (zero warnings)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --workspace --locked
+
+  windows:
+    name: Windows · clippy, tests, build
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Clippy (zero warnings)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Tests (the window tests drive the real app headlessly)
+        run: cargo test --workspace --locked
+      - name: Release build
+        run: cargo build --release --locked -p qurir
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qurir-windows-${{ github.sha }}
+          path: target/release/qurir.exe
+          retention-days: 14
+
+  leaks:
+    name: Leak check (LeakSanitizer)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust nightly (the sanitizer is nightly-only)
+        run: rustup toolchain install nightly --profile minimal --component rust-src
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: asan
+          workspaces: ". -> target/asan"
+      - name: LeakSanitizer over the core and vim tests
+        run: scripts/leak-check.sh

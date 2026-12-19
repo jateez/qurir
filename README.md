@@ -2,6 +2,8 @@
 
 # Qurir
 
+[![CI](https://github.com/jateez/qurir/actions/workflows/ci.yml/badge.svg)](https://github.com/jateez/qurir/actions/workflows/ci.yml)
+
 A small, offline API client. Native Windows app written in Rust with
 [GPUI](https://gpui.rs). Use it with the mouse like any app, or turn on vim keys
 and never leave the keyboard.
@@ -112,6 +114,7 @@ Tools):
 powershell -File \\wsl.localhost\Ubuntu\home\<you>\...\scripts\build-windows.ps1            # release build
 powershell -File ...\scripts\build-windows.ps1 -Mode test   # app tests
 powershell -File ...\scripts\build-windows.ps1 -Mode clippy
+powershell -File ...\scripts\build-windows.ps1 -Mode bench  # redraw timing with big content
 ```
 
 The build output goes to `%LOCALAPPDATA%\qurir-build\target`, not the WSL
@@ -128,6 +131,37 @@ cargo fmt --all
 scripts/leak-check.sh      # LeakSanitizer; add --miri for Miri on the vim crate
 cargo run -p qurir-vim --release --example perf_probe
 ```
+
+## Commits, CI and releases
+
+Once per clone, turn on the hooks in `.githooks`:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+Before each commit they check formatting, and they refuse a commit whose files,
+message or author email match a pattern in `.git/info/private-words` (one
+extended regex per line). That file is yours alone: git never commits or pushes
+it.
+
+GitHub Actions (`.github/workflows`):
+
+- **CI**, on every push to `main` and every pull request: formatting, clippy with
+  zero warnings and every test on Linux and on Windows (the window tests drive
+  the real app headlessly), and a LeakSanitizer run. The Windows job attaches
+  the built `qurir.exe` to the run.
+- **Release**, on a version tag. Bump `version` in `Cargo.toml`, commit, then:
+
+  ```sh
+  git tag v0.2.0 && git push origin v0.2.0
+  ```
+
+  The app is tested, built from that commit and published as a GitHub release
+  with its SHA-256 checksum. A tag that doesn't match `Cargo.toml` is refused.
+
+Dependabot proposes dependency and action updates weekly. Actions are pinned to
+exact commits.
 
 ## Layout
 

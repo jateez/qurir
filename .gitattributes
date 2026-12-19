@@ -1,0 +1,5 @@
+# LF everywhere, also in Windows checkouts (CI included), so scripts and
+# hooks run and rustfmt sees the same bytes on every machine.
+* text=auto eol=lf
+*.png binary
+*.ico binary
