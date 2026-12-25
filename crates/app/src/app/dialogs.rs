@@ -83,19 +83,7 @@ impl Qurir {
     pub(super) fn use_browsed(&mut self, what: Browse, paths: &[PathBuf]) -> Result<String> {
         let first = paths.first().ok_or_else(|| anyhow!("nothing chosen"))?;
         match what {
-            Browse::Workspace => {
-                let is_workspace = first.join("opencollection.yml").is_file() || first.join("requests").is_dir();
-                if !is_workspace {
-                    let name = first.file_name().map_or("workspace".into(), |n| n.to_string_lossy().into_owned());
-                    Workspace::create(first, &name)?;
-                }
-                self.open_workspace(first)?;
-                Ok(if is_workspace {
-                    format!("Opened {}", self.workspace.name())
-                } else {
-                    format!("Started a new workspace in {}", first.display())
-                })
-            }
+            Browse::Workspace => self.open_or_discover_workspace(first),
             Browse::Import => {
                 // Collections first, so environments land next to their requests.
                 let mut paths = paths.to_vec();
@@ -109,6 +97,47 @@ impl Qurir {
             Browse::Export => self.export_postman(Some(&first.to_string_lossy())),
             Browse::SaveResponse => self.save_response(&first.to_string_lossy()),
         }
+    }
+
+    /// Open a folder safely:
+    /// - Already a workspace → open it.
+    /// - Parent of child workspaces (e.g. `~/work/qurir`) → discover and list
+    ///   them without polluting the parent folder.
+    /// - Empty folder → initialize as a new workspace and open.
+    /// - Non-empty plain folder → ask before creating `opencollection.yml`.
+    pub(super) fn open_or_discover_workspace(&mut self, dir: &Path) -> Result<String> {
+        if Workspace::is_workspace(dir) {
+            self.open_workspace(dir)?;
+            return Ok(format!("Opened {}", self.workspace.name()));
+        }
+        let children = Workspace::discover_children(dir);
+        if !children.is_empty() {
+            if self.settings.wsl_home.is_none() {
+                if let Some(inferred) = paths::infer_wsl_home(dir, &self.settings.wsl_distro) {
+                    self.settings.wsl_home = Some(inferred);
+                    self.path_style = PathStyle::native(&self.settings.wsl_distro, self.settings.wsl_home.as_deref());
+                }
+            }
+            for child in children.iter().rev() {
+                self.settings.remember_workspace(child.clone());
+            }
+            self.save_settings();
+            self.open_picker(PickerKind::Workspace);
+            let short = paths::display_short(dir, &self.path_style);
+            return Ok(format!(
+                "Found {} workspace{} in {short}: pick one to open",
+                children.len(),
+                if children.len() == 1 { "" } else { "s" }
+            ));
+        }
+        if Workspace::is_empty_dir(dir) {
+            let name = dir.file_name().map_or("workspace".into(), |n| n.to_string_lossy().into_owned());
+            Workspace::create(dir, &name)?;
+            self.open_workspace(dir)?;
+            return Ok(format!("Started a new workspace in {}", paths::display_short(dir, &self.path_style)));
+        }
+        self.confirm_init_workspace(dir.to_path_buf());
+        Ok(format!("{} isn't a workspace yet — confirm to initialize it", paths::display_short(dir, &self.path_style)))
     }
 
     /// `orders-7.json`, from the request's name and the response's type.

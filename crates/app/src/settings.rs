@@ -19,6 +19,18 @@ pub enum ThemeMode {
     Dark,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CurlShell {
+    /// POSIX bash/zsh single-quoted curl (works directly in WSL/Linux/macOS terminals).
+    #[default]
+    Posix,
+    /// PowerShell `curl.exe` with backtick line continuations.
+    PowerShell,
+    /// PowerShell on Windows, POSIX elsewhere.
+    Auto,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -60,6 +72,8 @@ pub struct Settings {
     /// Keep each environment's cookies (your logins) after Qurir closes,
     /// encrypted, with the key in the Windows credential store.
     pub remember_cookies: bool,
+    /// Shell quoting used by "Copy as curl".
+    pub curl_shell: CurlShell,
 
     /// WSL distribution that `/home/...` paths point into on Windows.
     pub wsl_distro: String,
@@ -80,7 +94,7 @@ impl Default for Settings {
             dark_theme: DEFAULT_DARK.into(),
             light_theme: DEFAULT_LIGHT.into(),
             ui_font: "Lilex Nerd Font Mono".into(),
-            ui_font_size: 16.0,
+            ui_font_size: 14.0,
             editor_font: "Lilex Nerd Font Mono".into(),
             editor_font_size: 15.0,
             vim: false,
@@ -95,6 +109,7 @@ impl Default for Settings {
             follow_redirects: true,
             allow_invalid_certs: false,
             remember_cookies: true,
+            curl_shell: CurlShell::Posix,
             wsl_distro: "Ubuntu".into(),
             wsl_home: None,
             recent_workspaces: Vec::new(),

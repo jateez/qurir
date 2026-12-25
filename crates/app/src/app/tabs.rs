@@ -19,11 +19,19 @@ const MAX_STASHED_RESPONSE: usize = 2 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct OpenTab {
+    /// Stable identity of this tab while open (routes in-flight HTTP sends).
+    pub tab_id: u64,
     /// `None` for a request not saved yet.
     pub id: Option<String>,
     /// A never-saved request's text while another tab is active.
     pub draft: Option<RequestText>,
     pub view: Option<ResponseView>,
+}
+
+impl OpenTab {
+    pub(super) fn new(tab_id: u64) -> Self {
+        Self { tab_id, ..Default::default() }
+    }
 }
 
 /// A closed tab, for Ctrl-Shift-T: which request, and the edits it had.
@@ -40,11 +48,13 @@ impl RequestText {
 
 /// The response panes of a tab in the background.
 pub(super) struct ResponseView {
-    text: String,
-    language: Language,
-    headers: String,
-    status: Option<StatusInfo>,
-    last: Option<LastResponse>,
+    pub text: String,
+    pub language: Language,
+    pub headers: String,
+    pub sent_text: String,
+    pub raw: bool,
+    pub status: Option<StatusInfo>,
+    pub last: Option<LastResponse>,
 }
 
 impl Qurir {
@@ -56,7 +66,8 @@ impl Qurir {
             Some(tab) => tab.id = current,
             // Every tab was closed, and a request opened: it gets one.
             None if current.is_some() => {
-                self.tabs.push(OpenTab { id: current, ..Default::default() });
+                let tab_id = self.alloc_tab_id();
+                self.tabs.push(OpenTab { tab_id, id: current, ..Default::default() });
                 self.active_tab = 0;
             }
             None => {}
@@ -67,7 +78,8 @@ impl Qurir {
     fn insert_tab(&mut self) {
         self.stash_active();
         let at = if self.tabs.is_empty() { 0 } else { self.active_tab + 1 };
-        self.tabs.insert(at, OpenTab::default());
+        let tab_id = self.alloc_tab_id();
+        self.tabs.insert(at, OpenTab::new(tab_id));
         self.active_tab = at;
         self.trim_tabs();
     }
@@ -136,6 +148,7 @@ impl Qurir {
         // The edits go with the closed tab (not lost: Ctrl-Shift-T).
         let active_draft = (index == self.active_tab && dirty).then(|| self.current_text());
         let tab = self.tabs.remove(index);
+        self.in_flight.remove(&tab.tab_id);
         let saved_draft = tab.id.as_ref().and_then(|id| self.drafts.remove(id));
         let draft = active_draft.or(tab.draft).or(saved_draft).filter(|d| d.size() <= MAX_CLOSED_DRAFT);
         self.closed_tabs.push(ClosedTab { id: tab.id, draft });
@@ -201,7 +214,8 @@ impl Qurir {
             let active = self.tabs.get(self.active_tab).map(|t| t.id.clone());
             self.tabs.retain(|t| t.id.is_some() || t.draft.is_some());
             if self.tabs.is_empty() {
-                self.tabs.push(OpenTab::default());
+                let tab_id = self.alloc_tab_id();
+                self.tabs.push(OpenTab::new(tab_id));
             }
             self.active_tab = active.and_then(|a| self.tabs.iter().position(|t| t.id == a)).unwrap_or(0);
         }
@@ -244,6 +258,8 @@ impl Qurir {
             text,
             language: self.response.language,
             headers: self.response_headers.text(),
+            sent_text: self.response_sent.text(),
+            raw: self.response_raw,
             status: self.status_line.take(),
             // A spilled (huge) body stays only while its tab is active.
             last: self.last.take().filter(|l| l.response.bytes().is_some()),
@@ -252,10 +268,12 @@ impl Qurir {
         Some(view)
     }
 
-    fn put_response(&mut self, view: ResponseView) {
+    pub(super) fn put_response(&mut self, view: ResponseView) {
         self.response.editor.set_text(&view.text);
         self.response.language = view.language;
         self.response_headers.editor.set_text(&view.headers);
+        self.response_sent.editor.set_text(&view.sent_text);
+        self.response_raw = view.raw;
         self.status_line = view.status;
         self.last = view.last;
     }
@@ -264,6 +282,8 @@ impl Qurir {
         self.response.editor.set_text("");
         self.response.language = Language::Plain;
         self.response_headers.editor.set_text("");
+        self.response_sent.editor.set_text("");
+        self.response_raw = false;
         self.status_line = None;
         self.last = None;
         self.find = None;
@@ -275,7 +295,10 @@ impl Qurir {
             let active = self.active_tab;
             let clean = (0..self.tabs.len()).find(|&i| {
                 let t = &self.tabs[i];
-                i != active && t.draft.is_none() && !t.id.as_ref().is_some_and(|id| self.drafts.contains_key(id))
+                i != active
+                    && !self.in_flight.contains_key(&t.tab_id)
+                    && t.draft.is_none()
+                    && !t.id.as_ref().is_some_and(|id| self.drafts.contains_key(id))
             });
             let Some(i) = clean else { break };
             self.tabs.remove(i);
@@ -306,9 +329,11 @@ impl Qurir {
             } else {
                 tab.draft.is_some() || tab.id.as_ref().is_some_and(|id| self.drafts.contains_key(id))
             };
+            let sending_tab = self.in_flight.contains_key(&tab.tab_id);
+            let tab_group = SharedString::from(format!("tab-{i}"));
             div()
                 .id(("tab", i))
-                .group("tab")
+                .group(tab_group.clone())
                 .flex()
                 .items_center()
                 .gap(px(6.))
@@ -340,7 +365,10 @@ impl Qurir {
                         cx.notify();
                     }),
                 )
-                .child(div().flex_shrink_0().text_size(px(size - 3.)).text_color(rgb(t.method_color(&method))).child(short_method(&method)))
+                .when(sending_tab, |d| d.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(rgb(t.accent))))
+                .child(
+                    div().flex_shrink_0().text_size(px(size - 2.5)).text_color(rgb(t.method_color(&method))).child(short_method(&method)),
+                )
                 .child(
                     div()
                         .min_w(px(0.))
@@ -371,8 +399,8 @@ impl Qurir {
                             div().size(px(7.)).rounded_full().bg(rgb(t.warning)).into_any_element()
                         } else {
                             div()
-                                .when(!active, |d| d.opacity(0.).group_hover("tab", |s| s.opacity(1.)))
-                                .child(Icon::X.draw(size - 3., t.muted))
+                                .when(!active, |d| d.opacity(0.).group_hover(tab_group, |s| s.opacity(1.)))
+                                .child(Icon::X.draw(size - 2., t.muted))
                                 .into_any_element()
                         }),
                 )
@@ -385,12 +413,12 @@ impl Qurir {
             .bg(rgb(t.panel))
             .border_b_1()
             .border_color(rgb(t.border))
-            .overflow_hidden()
-            .children(tabs)
-            .child(self.icon_button(Icon::Plus, "New tab  Ctrl-T", cx, |this, _, _, _| {
+            .child(div().id("tab-strip").flex_shrink_1().min_w(px(0.)).h_full().flex().items_center().overflow_x_scroll().children(tabs))
+            .child(div().flex_shrink_0().px(px(4.)).child(self.icon_button(Icon::Plus, "New tab  Ctrl-T", cx, |this, _, _, _| {
                 this.open_in_tab(None);
                 this.move_pane(Pane::Url);
-            }))
+            })))
+            .child(div().flex_1())
     }
 }
 

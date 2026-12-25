@@ -117,7 +117,7 @@ impl Qurir {
         let pane = self.pane;
         let tab_request = self.request_tab;
         let tab_response = self.response_tab;
-        let sending = self.sending.is_some();
+        let sending = self.is_active_sending();
         let chain_running = self.chain.is_some();
         let vim = self.settings.vim;
         let Some(text_pane) = self.text_pane_mut(pane, tab_request, tab_response) else { return };
@@ -189,7 +189,7 @@ impl Qurir {
             (Key::Tab, _) => self.next_tab(),
             (Key::BackTab, _) => self.prev_tab(),
             // Vim off: Esc with nothing selected stops what's running.
-            (Key::Esc, false) if self.sending.is_some() => self.cancel_send(),
+            (Key::Esc, false) if self.is_active_sending() => self.cancel_send(),
             (Key::Esc, false) if self.chain.is_some() => self.cancel_chain(),
             (Key::Esc, false) if self.find.is_some() => self.find = None,
             _ => {}
@@ -278,8 +278,8 @@ impl Qurir {
             .sidebar_rows()
             .into_iter()
             .filter_map(|row| match row {
-                SidebarRow::Request(i) => Some(i),
-                SidebarRow::Folder(_) => None,
+                SidebarRow::Request { index, .. } => Some(index),
+                SidebarRow::Folder { .. } => None,
             })
             .collect();
         let at = visible.iter().position(|&i| i == self.sidebar_index);
@@ -291,10 +291,22 @@ impl Qurir {
             }
         };
         match key.key {
-            Key::Char('j') | Key::Down => self.sidebar_index = step(true).unwrap_or(self.sidebar_index),
-            Key::Char('k') | Key::Up => self.sidebar_index = step(false).unwrap_or(self.sidebar_index),
-            Key::Char('g') | Key::Home => self.sidebar_index = visible.first().copied().unwrap_or(0),
-            Key::Char('G') | Key::End => self.sidebar_index = visible.last().copied().unwrap_or(0),
+            Key::Char('j') | Key::Down => {
+                self.sidebar_index = step(true).unwrap_or(self.sidebar_index);
+                self.sidebar_follow_selection = true;
+            }
+            Key::Char('k') | Key::Up => {
+                self.sidebar_index = step(false).unwrap_or(self.sidebar_index);
+                self.sidebar_follow_selection = true;
+            }
+            Key::Char('g') | Key::Home => {
+                self.sidebar_index = visible.first().copied().unwrap_or(0);
+                self.sidebar_follow_selection = true;
+            }
+            Key::Char('G') | Key::End => {
+                self.sidebar_index = visible.last().copied().unwrap_or(0);
+                self.sidebar_follow_selection = true;
+            }
             // Fold or unfold the selected request's folder.
             Key::Char('h') | Key::Left | Key::Char('z') => {
                 if let Some(folder) = self.workspace.requests.get(self.sidebar_index).map(|r| r.folder().to_string()) {
@@ -335,7 +347,7 @@ impl Qurir {
         };
         match action {
             "ff" => self.open_picker(PickerKind::Request),
-            "fa" => self.open_picker(PickerKind::AnyRequest),
+            "fa" => self.open_picker_any(cx),
             "fw" => self.open_picker(PickerKind::Workspace),
             "fe" => self.open_picker(PickerKind::Environment),
             "fv" => self.open_picker(PickerKind::Variable),
@@ -483,6 +495,7 @@ impl Qurir {
             (Pane::Request, RequestTab::Auth, _) => &mut self.auth,
             (Pane::Response, _, ResponseTab::Body) => &mut self.response,
             (Pane::Response, _, ResponseTab::Headers) => &mut self.response_headers,
+            (Pane::Response, _, ResponseTab::Sent) => &mut self.response_sent,
             (Pane::Env, ..) => return self.env_editor.as_mut().map(|e| &mut e.text),
             (Pane::Sidebar, ..) => return None,
         })
@@ -536,7 +549,7 @@ impl Qurir {
         self.leave_insert();
         match pane {
             Pane::Request => self.request_tab = RequestTab::ALL[index.min(RequestTab::ALL.len() - 1)],
-            Pane::Response => self.response_tab = [ResponseTab::Body, ResponseTab::Headers][index.min(1)],
+            Pane::Response => self.response_tab = ResponseTab::ALL[index.min(ResponseTab::ALL.len() - 1)],
             Pane::Url | Pane::Sidebar | Pane::Env => {}
         }
     }
@@ -549,8 +562,8 @@ impl Qurir {
                 self.pick_tab(Pane::Request, (self.request_tab.index() + len - 1) % len);
             }
             Pane::Response => {
-                let i = usize::from(self.response_tab == ResponseTab::Headers);
-                self.pick_tab(Pane::Response, (i + 1) % 2);
+                let len = ResponseTab::ALL.len();
+                self.pick_tab(Pane::Response, (self.response_tab.index() + len - 1) % len);
             }
             Pane::Url => self.move_pane(Pane::Sidebar),
             Pane::Sidebar | Pane::Env => {}
@@ -604,10 +617,7 @@ impl Qurir {
         match self.pane {
             Pane::Request => self.request_tab = RequestTab::ALL[(self.request_tab.index() + 1) % RequestTab::ALL.len()],
             Pane::Response => {
-                self.response_tab = match self.response_tab {
-                    ResponseTab::Body => ResponseTab::Headers,
-                    ResponseTab::Headers => ResponseTab::Body,
-                }
+                self.response_tab = ResponseTab::ALL[(self.response_tab.index() + 1) % ResponseTab::ALL.len()];
             }
             Pane::Url => self.pane = Pane::Request,
             Pane::Sidebar => self.pane = Pane::Url,

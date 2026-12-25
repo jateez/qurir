@@ -12,11 +12,11 @@ pub(super) const COMMANDS: &[(&str, &str)] = &[
     ("cancel", "stop the request or chain in flight"),
     ("chain", "run a chain"),
     ("cookies", "see and remove this environment's cookies"),
-    ("curl", "copy as curl;  :curl paste  fills this request;  :curl new  makes a new one"),
+    ("curl", "copy as curl (posix/ps);  :curl paste  fills this request;  :curl new  makes a new one"),
     ("delete", "delete a request's file (this one if no name)"),
     ("duplicate", "copy this request:  :duplicate [folder/name]"),
     ("edit", "reload the request from disk"),
-    ("env", "switch environment;  :env new <name>  adds one;  :env edit  edits its variables"),
+    ("env", "switch environment;  :env new <name>,  :env edit,  :env delete [name]"),
     ("envcolor", "colour the environment, to tell them apart:  red, orange, yellow, green, blue, purple or none"),
     ("export", "export to Postman:  :export [folder]  (Downloads if none)"),
     ("font", "editor and UI font"),
@@ -31,6 +31,7 @@ pub(super) const COMMANDS: &[(&str, &str)] = &[
     ("new", "new request:  folder/name"),
     ("open", "open a workspace folder, or pick a recent one"),
     ("quit", "close Qurir"),
+    ("raw", "toggle pretty-printed / raw response body"),
     ("reload", "re-read settings.toml"),
     ("rename", "rename or move this request:  :rename folder/name"),
     ("sample", "save the response as a sample"),
@@ -61,6 +62,9 @@ pub(super) const PALETTE: &[(&str, &str, &str)] = &[
     ("New request…", "", "new "),
     ("Fill this request from curl on the clipboard", "", "curl paste"),
     ("Copy as curl", "", "curl"),
+    ("Copy as curl (bash / WSL)", "", "curl posix"),
+    ("Copy as curl (PowerShell)", "", "curl ps"),
+    ("Toggle pretty / raw response", "", "raw"),
     ("Rename request…", "", "rename "),
     ("Duplicate request", "", "duplicate"),
     ("Delete request…", "", "delete"),
@@ -120,7 +124,7 @@ impl Qurir {
         };
         match command {
             "open" | "import" | "saveas" => all(paths::complete(arg, &self.path_style)),
-            "env" => all(["new ".to_string(), "edit".to_string()]
+            "env" => all(["new ".to_string(), "edit".to_string(), "delete ".to_string()]
                 .into_iter()
                 .chain(self.workspace.environments.iter().map(|e| e.file.name.clone()))
                 .collect()),
@@ -129,7 +133,7 @@ impl Qurir {
             "mode" => all(vec!["dark".into(), "light".into(), "system".into()]),
             "font" => all(cx.text_system().all_font_names()),
             "settings" => all(vec!["file".into()]),
-            "curl" => all(vec!["paste".into(), "new".into()]),
+            "curl" => all(vec!["paste".into(), "new".into(), "posix".into(), "ps".into()]),
             "vim" => all(vec!["on".into(), "off".into()]),
             "browse" => all(vec!["open".into(), "import".into(), "export".into(), "saveas".into()]),
             "method" => all(crate::form::METHODS.iter().map(|m| m.to_string()).collect()),
@@ -210,7 +214,7 @@ impl Qurir {
             "open" => match arg {
                 Some(path) => {
                     let root = paths::resolve(path, &self.path_style);
-                    self.open_workspace(&root).map(|_| None)
+                    self.open_or_discover_workspace(&root).map(Some)
                 }
                 None => {
                     self.open_picker(PickerKind::Workspace);
@@ -222,6 +226,8 @@ impl Qurir {
                 Some(new) if new.starts_with("new ") => self.new_environment(&new[4..]).map(Some),
                 Some("edit") => self.edit_environment(None).map(|_| None),
                 Some(edit) if edit.starts_with("edit ") => self.edit_environment(Some(edit[5..].trim())).map(|_| None),
+                Some("delete") => self.delete_environment(None).map(Some),
+                Some(del) if del.starts_with("delete ") => self.delete_environment(Some(del[7..].trim())).map(Some),
                 Some(name) => {
                     let found = self.workspace.environment(name).map(|e| e.file.name.clone());
                     match found {
@@ -259,11 +265,23 @@ impl Qurir {
                     let name = new.strip_prefix("new").map(str::trim).filter(|n| !n.is_empty());
                     self.paste_curl(true, name, cx).map(Some)
                 }
+                Some("posix" | "bash" | "wsl") => {
+                    self.copy_curl_for(Some(curl::Shell::Posix), cx);
+                    Ok(None)
+                }
+                Some("ps" | "powershell") => {
+                    self.copy_curl_for(Some(curl::Shell::PowerShell), cx);
+                    Ok(None)
+                }
                 _ => {
                     self.copy_curl(cx);
                     Ok(None)
                 }
             },
+            "raw" => {
+                self.toggle_response_raw();
+                Ok(None)
+            }
             "vim" => {
                 self.settings.vim = match arg {
                     Some("on") => true,
@@ -489,9 +507,12 @@ impl Qurir {
                 }
                 None => Err(anyhow!("usage: :browse open|import|export|saveas")),
             },
-            "searchall" | "samples" | "history" | "variables" => {
+            "searchall" => {
+                self.open_picker_any(cx);
+                Ok(None)
+            }
+            "samples" | "history" | "variables" => {
                 self.open_picker(match name {
-                    "searchall" => PickerKind::AnyRequest,
                     "samples" => PickerKind::Sample,
                     "history" => PickerKind::History,
                     _ => PickerKind::Variable,
@@ -655,13 +676,19 @@ impl Qurir {
         Ok(format!("Auth: {label}"))
     }
 
-    /// Switch the body type. `none` empties the body (`u` brings it back).
+    /// Switch the body type. `none` empties the body (`u` / Ctrl-Z brings it back).
     pub(super) fn set_body_kind(&mut self, kind: &str) {
         if kind == "none" {
-            // `ggdG`, so it is one undo step (and the system clipboard is left alone).
+            // One undo step, leaving the system clipboard alone, in both vim and plain modes.
             let mut clipboard = qurir_vim::MemoryClipboard::default();
-            for c in "ggdG".chars() {
-                self.body.editor.handle(KeyPress::char(c), &mut clipboard);
+            let editor = &mut self.body.editor;
+            if editor.is_modal() {
+                for c in "ggdG".chars() {
+                    editor.handle(KeyPress::char(c), &mut clipboard);
+                }
+            } else {
+                editor.select_all();
+                editor.handle(KeyPress::key(Key::Backspace), &mut clipboard);
             }
         }
         self.body_kind = Some(kind.to_string());
@@ -677,7 +704,7 @@ impl Qurir {
                 bail!("pick a size from 8 to 40");
             }
             self.settings.editor_font_size = size;
-            self.settings.ui_font_size = size + 1.0;
+            self.settings.ui_font_size = (size - 1.0).max(8.0);
         } else {
             self.settings.editor_font = arg.to_string();
             self.settings.ui_font = arg.to_string();

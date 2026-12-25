@@ -3,11 +3,12 @@
 //! Bounded on purpose: at most [`MAX_ROWS`] entries and [`MAX_BODY`] bytes of
 //! response body each. The UI reads it a page at a time.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use rusqlite::{params, Connection};
+use sha2::{Digest, Sha256};
 
 use crate::http::Response;
 use crate::request::{PreparedBody, PreparedRequest};
@@ -43,6 +44,14 @@ pub struct HistoryEntry {
 }
 
 impl History {
+    /// Local-disk database path for a workspace (under `base_dir`), keyed by a
+    /// hash of the workspace root. Keeps SQLite WAL off network/WSL 9P shares
+    /// and out of git-tracked workspace folders.
+    pub fn path_for_workspace(base_dir: &Path, workspace_root: &Path) -> PathBuf {
+        let digest = Sha256::digest(workspace_root.to_string_lossy().as_bytes());
+        base_dir.join(format!("{}.db", hex::encode(&digest[..16])))
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;

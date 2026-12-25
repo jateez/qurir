@@ -4,7 +4,54 @@
 use super::*;
 
 impl Qurir {
+    /// Open `PickerKind::AnyRequest` immediately with the current workspace,
+    /// and scan other recent workspaces off the UI thread so WSL / slow mounts
+    /// never freeze typing.
+    pub(super) fn open_picker_any(&mut self, cx: &mut Context<Self>) {
+        let mut initial = Vec::new();
+        if !self.workspace.root.as_os_str().is_empty() {
+            let name = self.workspace.name();
+            let root = self.workspace.root.to_string_lossy();
+            for r in &self.workspace.requests {
+                initial.push(request_item(r, format!("{name} › {}", r.id), format!("{root}\n{}", r.id)));
+            }
+        }
+        let open = self.workspace.root.clone();
+        let others: Vec<PathBuf> = self.settings.recent_workspaces.iter().filter(|p| *p != &open).cloned().collect();
+        if initial.is_empty() && others.is_empty() {
+            return self.info("No requests yet");
+        }
+        self.picker = Some(Picker::new(PickerKind::AnyRequest, initial));
+        if others.is_empty() {
+            self.picker_task = None;
+            return;
+        }
+        let work = cx.background_executor().spawn(async move {
+            let mut extra = Vec::new();
+            for root in others {
+                let Ok(ws) = Workspace::load(&root) else { continue };
+                let name = ws.name();
+                let root_str = ws.root.to_string_lossy();
+                for r in &ws.requests {
+                    extra.push(request_item(r, format!("{name} › {}", r.id), format!("{root_str}\n{}", r.id)));
+                }
+            }
+            extra
+        });
+        self.picker_task = Some(cx.spawn(async move |this, cx| {
+            let extra = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.picker_task = None;
+                if let Some(picker) = this.picker.as_mut().filter(|p| p.kind == PickerKind::AnyRequest) {
+                    picker.extend_items(extra);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     pub(super) fn open_picker(&mut self, kind: PickerKind) {
+        self.picker_task = None;
         let items: Vec<PickerItem> = match kind {
             PickerKind::Request => self.workspace.requests.iter().map(|r| request_item(r, r.id.clone(), r.id.clone())).collect(),
             PickerKind::AnyRequest => self.all_requests(),
@@ -157,7 +204,7 @@ impl Qurir {
         self.open_picker(PickerKind::Command);
     }
 
-    /// Recent workspaces, the open one first, searchable by path too.
+    /// Recent workspaces, the open one first, with readable WSL/short paths.
     fn workspace_items(&self) -> Vec<PickerItem> {
         let open = &self.workspace.root;
         let mut roots: Vec<&PathBuf> = self.settings.recent_workspaces.iter().filter(|p| p.is_dir()).collect();
@@ -166,7 +213,8 @@ impl Qurir {
             .into_iter()
             .map(|root| {
                 let name = root.file_name().map_or_else(|| root.display().to_string(), |n| n.to_string_lossy().into_owned());
-                let detail = if root == open { "open".to_string() } else { String::new() };
+                let short = paths::display_short(root, &self.path_style);
+                let detail = if root == open { format!("open · {short}") } else { short };
                 PickerItem::new(name, detail, root.to_string_lossy()).hidden(root.to_string_lossy())
             })
             .collect()

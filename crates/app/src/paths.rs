@@ -10,7 +10,7 @@
 //!
 //! Inside WSL (a Linux build) paths are used as typed, after expansion.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct PathStyle {
@@ -84,6 +84,48 @@ pub fn complete(typed: &str, style: &PathStyle) -> Vec<String> {
     // Folders first, then by name.
     found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
     found.into_iter().map(|(dir, name)| if dir { format!("{folder}{name}{separator}") } else { format!("{folder}{name}") }).collect()
+}
+
+/// Infer `/home/<user>` from a Windows WSL UNC path (`\\wsl.localhost\Ubuntu\home\me\...`).
+pub fn infer_wsl_home(path: &Path, distro: &str) -> Option<String> {
+    let raw = path.to_string_lossy();
+    let linux = strip_wsl_prefix(&raw, distro)?;
+    let rest = linux.strip_prefix("/home/")?;
+    let user = rest.split('/').next().filter(|u| !u.is_empty())?;
+    Some(format!("/home/{user}"))
+}
+
+/// Short, readable display of a path (turns `\\wsl.localhost\Ubuntu\home\me\x`
+/// into `wsl:~/x`, and the OS home directory into `~/x`).
+pub fn display_short(path: &Path, style: &PathStyle) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(linux) = strip_wsl_prefix(&raw, &style.distro) {
+        if let Some(home) = style.wsl_home.as_deref().map(|h| h.trim_end_matches('/')) {
+            if let Some(tail) = linux.strip_prefix(home).filter(|t| t.is_empty() || t.starts_with('/')) {
+                return format!("wsl:~{tail}");
+            }
+        }
+        return format!("wsl:{linux}");
+    }
+    if let Some(home) = &style.home {
+        if let Ok(rel) = path.strip_prefix(home) {
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            return if rel.is_empty() { "~".into() } else { format!("~/{rel}") };
+        }
+    }
+    raw.into_owned()
+}
+
+fn strip_wsl_prefix(raw: &str, distro: &str) -> Option<String> {
+    for host in ["\\\\wsl.localhost\\", "\\\\wsl$\\"] {
+        if let Some(rest) = raw.strip_prefix(host) {
+            let (d, tail) = rest.split_once('\\').unwrap_or((rest, ""));
+            if d.eq_ignore_ascii_case(distro) {
+                return Some(format!("/{}", tail.replace('\\', "/")));
+            }
+        }
+    }
+    None
 }
 
 fn linux_path(path: &str, style: &PathStyle) -> PathBuf {
@@ -177,6 +219,9 @@ mod tests {
         assert_eq!(resolve("~/Downloads", &s), PathBuf::from("C:\\Users\\me").join("Downloads"));
         assert_eq!(resolve("\"D:\\data\\x.json\"", &s), PathBuf::from("D:\\data\\x.json"));
         assert_eq!(resolve("\\\\wsl$\\Ubuntu\\x", &s), PathBuf::from("\\\\wsl$\\Ubuntu\\x"));
+        assert_eq!(infer_wsl_home(Path::new("\\\\wsl.localhost\\Ubuntu\\home\\me\\work\\api"), "Ubuntu").as_deref(), Some("/home/me"));
+        assert_eq!(display_short(Path::new("\\\\wsl.localhost\\Ubuntu\\home\\me\\work\\api"), &s), "wsl:~/work/api");
+        assert_eq!(display_short(Path::new("\\\\wsl.localhost\\Ubuntu\\opt\\api"), &s), "wsl:/opt/api");
     }
 
     #[test]

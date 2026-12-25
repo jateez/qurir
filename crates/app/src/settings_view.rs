@@ -5,7 +5,7 @@
 //! clickable too. Text values like the
 //! font open the command line pre-filled, so typing works like everywhere else.
 
-use crate::settings::{Settings, ThemeMode};
+use crate::settings::{CurlShell, Settings, ThemeMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row {
@@ -24,7 +24,9 @@ pub enum Row {
     FollowRedirects,
     InvalidCerts,
     RememberCookies,
+    CurlShell,
     WslDistro,
+    WslHome,
 }
 
 pub const ROWS: &[Row] = &[
@@ -43,7 +45,9 @@ pub const ROWS: &[Row] = &[
     Row::FollowRedirects,
     Row::InvalidCerts,
     Row::RememberCookies,
+    Row::CurlShell,
     Row::WslDistro,
+    Row::WslHome,
 ];
 
 /// The rows to show. With a fixed light or dark look there's one theme
@@ -96,7 +100,9 @@ impl Row {
             Row::FollowRedirects => "Follow redirects",
             Row::InvalidCerts => "Accept invalid certificates",
             Row::RememberCookies => "Keep cookies after closing",
+            Row::CurlShell => "Copy as curl shell",
             Row::WslDistro => "Distro",
+            Row::WslHome => "Linux home",
         }
     }
 
@@ -134,7 +140,13 @@ impl Row {
                     "off".into()
                 }
             }
+            Row::CurlShell => match s.curl_shell {
+                CurlShell::Posix => "bash / WSL (POSIX)".into(),
+                CurlShell::PowerShell => "PowerShell".into(),
+                CurlShell::Auto => "follow OS".into(),
+            },
             Row::WslDistro => s.wsl_distro.clone(),
+            Row::WslHome => s.wsl_home.clone().unwrap_or_else(|| "(auto)".into()),
         }
     }
 
@@ -156,9 +168,10 @@ impl Row {
             Row::LightTheme => return Follow::PickTheme { dark: false },
             Row::Font => return Follow::Prompt(format!("font {}", s.editor_font)),
             Row::WslDistro => return Follow::Prompt(format!("wsl distro {}", s.wsl_distro)),
+            Row::WslHome => return Follow::Prompt(format!("wsl home {}", s.wsl_home.as_deref().unwrap_or("/home/"))),
             Row::FontSize => {
                 s.editor_font_size = step(s.editor_font_size, 1., 8., 40.);
-                s.ui_font_size = s.editor_font_size + 1.;
+                s.ui_font_size = (s.editor_font_size - 1.).max(8.);
             }
             Row::Vim => s.vim = !s.vim,
             Row::RelativeNumbers => s.relative_line_numbers = !s.relative_line_numbers,
@@ -170,6 +183,11 @@ impl Row {
             Row::FollowRedirects => s.follow_redirects = !s.follow_redirects,
             Row::InvalidCerts => s.allow_invalid_certs = !s.allow_invalid_certs,
             Row::RememberCookies => s.remember_cookies = !s.remember_cookies,
+            Row::CurlShell => {
+                let shells = [CurlShell::Posix, CurlShell::PowerShell, CurlShell::Auto];
+                let i = shells.iter().position(|m| *m == s.curl_shell).unwrap_or(0);
+                s.curl_shell = shells[if forward { (i + 1) % 3 } else { (i + 2) % 3 }];
+            }
         }
         Follow::Apply
     }
@@ -190,7 +208,7 @@ mod tests {
 
         Row::FontSize.change(&mut s, true);
         assert_eq!(s.editor_font_size, 16.);
-        assert_eq!(s.ui_font_size, 17.);
+        assert_eq!(s.ui_font_size, 15.);
 
         s.request_timeout_secs = 5;
         Row::Timeout.change(&mut s, false);

@@ -58,6 +58,15 @@ fn hex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     u32::from_str_radix(s.trim_start_matches('#'), 16).map_err(serde::de::Error::custom)
 }
 
+fn blend(a: u32, b: u32, t: f32) -> u32 {
+    let channel = |shift: u32| -> u32 {
+        let ca = ((a >> shift) & 0xff) as f32;
+        let cb = ((b >> shift) & 0xff) as f32;
+        (ca + (cb - ca) * t).round().clamp(0., 255.) as u32
+    };
+    (channel(16) << 16) | (channel(8) << 8) | channel(0)
+}
+
 /// What the UI paints with. Derived from a [`Palette`].
 #[derive(Debug, Clone)]
 #[allow(dead_code)] // name and appearance are for user themes and future UI
@@ -97,13 +106,19 @@ pub struct Syntax {
 
 impl Theme {
     pub fn from_palette(p: &Palette) -> Self {
+        // Subtle structural border distinct from text selection, so panes and
+        // tables look crisp instead of glowing in selection highlight colours.
+        let mix = match p.appearance {
+            Appearance::Dark => 0.24,
+            Appearance::Light => 0.28,
+        };
         Self {
             name: p.name.clone(),
             appearance: p.appearance,
             bg: p.bg,
             panel: p.panel,
             surface: p.surface,
-            border: p.selection,
+            border: blend(p.bg, p.muted, mix),
             selection: p.selection,
             fg: p.fg,
             muted: p.muted,
@@ -274,6 +289,10 @@ mod tests {
         names.sort();
         names.dedup();
         assert_eq!(names.len(), all.len());
+        for p in &all {
+            let t = Theme::from_palette(p);
+            assert_ne!(t.border, t.selection, "{} border should be distinct from selection", p.name);
+        }
     }
 
     #[test]

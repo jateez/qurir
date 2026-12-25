@@ -83,6 +83,10 @@ fn serve(stream: TcpStream) -> bool {
         "/login" => ("application/json", "Set-Cookie: sid=abc123; Path=/\r\n", br#"{"data":{"token":"tok-123","user":"tester"}}"#.to_vec()),
         "/me" => ("application/json", "", format!(r#"{{"cookie":"{cookie}"}}"#).into_bytes()),
         "/page" => ("text/html", "", b"<html><body><p>hi</p></body></html>".to_vec()),
+        "/slow" => {
+            std::thread::sleep(Duration::from_millis(120));
+            ("application/json", "", br#"{"slow":true}"#.to_vec())
+        }
         "/big" => ("text/plain", "", vec![b'x'; BIG_BODY]),
         _ => ("application/json", "", br#"{"ok":true}"#.to_vec()),
     };
@@ -1225,7 +1229,7 @@ fn tabs_can_all_close_and_new_tab_always_opens_one() {
     // Typing goes nowhere, sending says why; Ctrl-T brings a tab back.
     cx.simulate_input("abc");
     cx.simulate_keystrokes("ctrl-enter");
-    view.read_with(cx, |q, _| assert!(q.tabs.is_empty() && q.sending.is_none()));
+    view.read_with(cx, |q, _| assert!(q.tabs.is_empty() && q.in_flight.is_empty()));
     cx.simulate_keystrokes("ctrl-shift-t");
     assert_eq!(count(cx), 1, "reopened");
     cx.simulate_keystrokes("ctrl-w");
@@ -1260,4 +1264,109 @@ fn environments_have_colours_and_panes_resize() {
     cx.update(|window, cx| view.update(cx, |q, _| q.save_session(window)));
     let session = crate::session::Session::load();
     assert_eq!((session.sidebar_width, session.request_share), (333., 0.35));
+}
+
+#[test]
+fn body_none_clears_body_without_typing_vim_keys_in_plain_mode() {
+    let (_root, view, cx) = plain_window("body-none-plain");
+    view.update(cx, |q, _| {
+        q.body.editor.set_text(r#"{"hello":"world"}"#);
+    });
+    run(&view, cx, "body none");
+    view.read_with(cx, |q, _| {
+        assert_eq!(q.body.text(), "", "plain mode must clear body, never type ggdG");
+        assert_eq!(q.body_kind.as_deref(), Some("none"));
+    });
+}
+
+#[test]
+fn opening_parent_folder_discovers_child_workspaces_without_polluting() {
+    let (_root, view, cx) = plain_window("discover-parent");
+    let parent = tempfile::tempdir().unwrap();
+    let child_a = parent.path().join("service-a");
+    let child_b = parent.path().join("service-b");
+    Workspace::create(&child_a, "Service A").unwrap();
+    Workspace::create(&child_b, "Service B").unwrap();
+
+    let msg = view.update(cx, |q, _| q.use_browsed(dialogs::Browse::Workspace, &[parent.path().to_path_buf()])).unwrap();
+    assert!(msg.contains("Found 2 workspaces"), "{msg}");
+    assert!(!parent.path().join("opencollection.yml").exists(), "parent folder must never be polluted");
+    assert!(!parent.path().join("requests").exists(), "parent folder must never be polluted");
+    view.read_with(cx, |q, _| {
+        assert_eq!(q.picker.as_ref().map(|p| p.kind), Some(PickerKind::Workspace));
+        assert!(q.settings.recent_workspaces.contains(&child_a));
+        assert!(q.settings.recent_workspaces.contains(&child_b));
+    });
+}
+
+#[test]
+fn slow_send_routes_response_to_origin_tab_and_populates_sent_tab() {
+    let server = TestServer::start();
+    let (_root, view, cx) = plain_window("tab-send-isolation");
+    view.update(cx, |q, cx| {
+        q.url.editor.set_text(&format!("{}/slow", server.addr));
+        q.send(cx);
+        // Immediately switch to a fresh tab before the slow server answers.
+        q.open_in_tab(None);
+    });
+    assert_eq!(view.read_with(cx, |q, _| q.active_tab), 1);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        cx.run_until_parked();
+        if view.read_with(cx, |q, _| q.in_flight.is_empty()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Tab 2 must remain clean.
+    view.read_with(cx, |q, _| {
+        assert!(q.in_flight.is_empty());
+        assert_eq!(q.response.text(), "", "response from tab 1 must not overwrite tab 2");
+        assert!(q.status_line.is_none());
+    });
+    // Switching back to Tab 1 shows its response, Sent tab, and Raw toggle.
+    view.update(cx, |q, _| q.switch_tab(0));
+    view.read_with(cx, |q, _| {
+        assert!(q.response.text().contains("\"slow\": true"), "origin tab received response: {}", q.response.text());
+        assert!(q.response_sent.text().contains("/slow"), "Sent tab recorded resolved URL: {}", q.response_sent.text());
+    });
+    run(&view, cx, "raw");
+    view.read_with(cx, |q, _| {
+        assert!(q.response_raw);
+        assert_eq!(q.response.text(), r#"{"slow":true}"#);
+    });
+}
+
+#[test]
+fn sidebar_tree_nests_folders_and_preserves_scroll_position() {
+    let (_root, view, cx) = plain_window("sidebar-tree");
+    view.update(cx, |q, _| {
+        let ws = Arc::make_mut(&mut q.workspace);
+        for i in 0..35 {
+            let id = format!("alpha/sub/req-{i:02}");
+            let file = ItemFile {
+                info: Info { name: format!("Req {i:02}"), kind: "http".into(), ..Default::default() },
+                http: Some(HttpSpec::default()),
+                ..Default::default()
+            };
+            ws.save_request(&id, file).unwrap();
+        }
+        let rows = q.sidebar_rows();
+        assert!(matches!(&rows[0], SidebarRow::Folder { path, depth: 0, .. } if path == "alpha"));
+        assert!(matches!(&rows[1], SidebarRow::Folder { path, depth: 1, .. } if path == "alpha/sub"));
+        assert!(matches!(&rows[2], SidebarRow::Request { depth: 2, .. }));
+
+        // Collapsing the parent folder hides both child folder and all requests beneath it.
+        q.collapsed.insert("alpha".into());
+        let collapsed = q.sidebar_rows();
+        assert_eq!(collapsed.len(), 1);
+        q.collapsed.clear();
+
+        // Wheel-scrolling disables follow-selection so sidebar_top does not snap back to 0.
+        q.sidebar_follow_selection = false;
+        q.sidebar_top = 15;
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |q, _| assert_eq!(q.sidebar_top, 15));
 }

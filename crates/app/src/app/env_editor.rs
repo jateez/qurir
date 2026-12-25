@@ -64,6 +64,29 @@ impl Qurir {
         Ok(format!("Added {name}. Fill in its variables, then Ctrl-S"))
     }
 
+    /// Delete an environment (the selected one if `name` is None) and clean up
+    /// its keychain secrets.
+    pub(super) fn delete_environment(&mut self, name: Option<&str>) -> Result<String> {
+        let name = name
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .or_else(|| self.environment.clone())
+            .ok_or_else(|| anyhow!("pick an environment first"))?;
+        let file = self.workspace.environment(&name).map(|e| e.file.clone()).ok_or_else(|| anyhow!("no environment named {name}"))?;
+        for var in file.variables.iter().filter(|v| v.in_keychain()) {
+            let _ = self.secrets.delete(&file.name, &var.name);
+        }
+        Arc::make_mut(&mut self.workspace).delete_environment(&file.name)?;
+        if self.environment.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(&file.name)) {
+            self.select_environment(None);
+        }
+        if self.env_editor.as_ref().is_some_and(|e| e.name.eq_ignore_ascii_case(&file.name)) {
+            self.close_env_editor();
+        }
+        Ok(format!("Deleted environment {}", file.name))
+    }
+
     /// `:envcolor <colour>`: the selected environment's colour (`none` clears it).
     pub(super) fn set_env_color(&mut self, color: Option<&str>) -> Result<String> {
         let name = self.environment.clone().ok_or_else(|| anyhow!("pick an environment first"))?;
