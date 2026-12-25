@@ -365,11 +365,27 @@ impl Qurir {
             cx.notify();
         });
 
-        let installed_fonts = cx.text_system().all_font_names();
+        let (ui_font, editor_font, defer_font_check) = if cfg!(test) {
+            let installed_fonts = cx.text_system().all_font_names();
+            (
+                pick_from_list(&installed_fonts, &settings.ui_font, crate::settings::UI_FALLBACK_FONTS),
+                pick_from_list(&installed_fonts, &settings.editor_font, FALLBACK_FONTS),
+                false,
+            )
+        } else {
+            let ui: SharedString = if settings.ui_font.trim().is_empty() {
+                crate::settings::UI_FALLBACK_FONTS[0].into()
+            } else {
+                settings.ui_font.clone().into()
+            };
+            let ed: SharedString =
+                if settings.editor_font.trim().is_empty() { FALLBACK_FONTS[0].into() } else { settings.editor_font.clone().into() };
+            (ui, ed, true)
+        };
         let mut this = Self {
             focus: cx.focus_handle(),
-            ui_font: pick_from_list(&installed_fonts, &settings.ui_font, crate::settings::UI_FALLBACK_FONTS),
-            editor_font: pick_from_list(&installed_fonts, &settings.editor_font, FALLBACK_FONTS),
+            ui_font,
+            editor_font,
             theme: Theme::from_palette(&palettes[0]),
             palettes,
             path_style,
@@ -518,6 +534,23 @@ impl Qurir {
         });
         if let Some(problem) = settings_problem.or(theme_problems.into_iter().next()) {
             this.error(problem);
+        }
+        if defer_font_check {
+            // Validate configured fonts against DirectWrite after the first frame paints so
+            // cold launch doesn't stall enumerating all system fonts.
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    let installed_fonts = cx.text_system().all_font_names();
+                    let next_ui = pick_from_list(&installed_fonts, &this.settings.ui_font, crate::settings::UI_FALLBACK_FONTS);
+                    let next_ed = pick_from_list(&installed_fonts, &this.settings.editor_font, FALLBACK_FONTS);
+                    if next_ui != this.ui_font || next_ed != this.editor_font {
+                        this.ui_font = next_ui;
+                        this.editor_font = next_ed;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
         window.focus(&this.focus, cx);
         this

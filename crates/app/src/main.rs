@@ -70,8 +70,12 @@ fn main() {
             titlebar: Some(TitlebarOptions { title: Some("Qurir".into()), ..Default::default() }),
             ..Default::default()
         };
-        cx.open_window(options, move |window, cx| cx.new(|cx| app::Qurir::new(open, settings, problem, session, window, cx)))
-            .detach_and_log_err(cx);
+        cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| app::Qurir::new(open, settings, problem, session, window, cx));
+            window.activate_window();
+            view
+        })
+        .detach_and_log_err(cx);
         // Closing the window ends the app rather than leaving it running unseen.
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

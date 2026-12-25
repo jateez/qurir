@@ -448,6 +448,15 @@ impl Qurir {
     }
 
     pub(super) fn command_key(&mut self, key: KeyPress, window: &mut Window, cx: &mut Context<Self>) {
+        // When live command hints are open, Ctrl-N / Ctrl-P step right into the completion menu.
+        if !self.command_hints.is_empty() && key.ctrl && matches!(key.key, Key::Char('n' | 'p')) {
+            if let Some(mut command) = self.command.take() {
+                command.complete(key.key == Key::Char('n'), |target| self.complete_command(target, cx));
+                self.command = Some(command);
+                self.refresh_command_hints(cx);
+            }
+            return;
+        }
         let Some(command) = self.command.as_mut() else { return };
         match command.handle(key) {
             Action::None => self.refresh_command_hints(cx),
