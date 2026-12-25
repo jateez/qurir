@@ -210,16 +210,19 @@ impl Qurir {
         let line_height = self.line_height();
         let url_focused = self.pane == Pane::Url;
         let dirty = self.is_dirty();
-        let sending = self.sending.is_some() || self.chain.is_some();
+        let sending = self.is_active_sending() || self.chain.is_some();
         let method = self.method.clone();
+        let method_color = t.method_color(&method);
 
+        let bar_h = line_height + 8.;
         let send = if sending {
             self.labeled(Icon::X, "Cancel", Style::Plain, cx, |this, _, _, _| {
                 this.cancel_send();
                 this.cancel_chain();
             })
+            .h(px(bar_h))
         } else {
-            self.labeled(Icon::Send, "Send", Style::Primary, cx, |this, _, _, cx| this.send(cx))
+            self.labeled(Icon::Send, "Send", Style::Primary, cx, |this, _, _, cx| this.send(cx)).h(px(bar_h))
         };
         let save = self
             .icon_button_colored(
@@ -229,8 +232,9 @@ impl Qurir {
                 cx,
                 |this, _, window, cx| this.run_command("w", window, cx),
             )
+            .h(px(bar_h))
             .relative()
-            .when(dirty, |d| d.child(div().absolute().top(px(2.)).right(px(2.)).size(px(6.)).rounded_full().bg(rgb(t.warning))));
+            .when(dirty, |d| d.child(div().absolute().top(px(3.)).right(px(2.)).size(px(6.)).rounded_full().bg(rgb(t.warning))));
         div()
             .flex()
             .flex_shrink_0()
@@ -245,9 +249,11 @@ impl Qurir {
                     let at = gpui::point(event.position.x, event.position.y + px(14.));
                     this.open_method_menu(at);
                 })
+                .h(px(bar_h))
                 .min_w(px(84.))
                 .justify_between()
-                .text_color(rgb(t.method_color(&method)))
+                .bg(gpui::rgba((method_color << 8) | 0x1E))
+                .text_color(rgb(method_color))
                 .child(method.clone())
                 .child(Icon::ChevronDown.draw(size - 2., t.muted)),
             )
@@ -257,7 +263,7 @@ impl Qurir {
                     .relative()
                     .flex_1()
                     .min_w(px(0.))
-                    .h(px(line_height + 6.))
+                    .h(px(bar_h))
                     .flex()
                     .items_center()
                     .rounded(px(4.))
@@ -269,53 +275,72 @@ impl Qurir {
                         d.child(
                             div()
                                 .absolute()
-                                .left(px(10.))
+                                .left(px(12.))
                                 .top_0()
                                 .bottom_0()
                                 .flex()
                                 .items_center()
                                 .text_color(rgb(t.muted))
+                                .opacity(0.75)
                                 .child("https://…  or paste a curl command"),
                         )
                     })
             })
-            .child(match self.current.as_deref() {
-                // A saved request: its name, the folder dimmed.
-                Some(id) => {
-                    let (folder, name) = id.rsplit_once('/').map_or(("", id), |(f, n)| (f, n));
-                    div()
-                        .flex()
-                        .max_w(px(220.))
-                        .min_w(px(0.))
-                        .when(!folder.is_empty(), |d| {
-                            d.child(div().min_w(px(0.)).truncate().text_color(rgb(t.border)).child(format!("{folder}/")))
-                        })
-                        .child(div().truncate().text_color(rgb(t.muted)).child(name.to_string()))
-                        .into_any_element()
-                }
-                // A new request: an icon says it isn't saved anywhere yet.
-                None => self
-                    .icon_button(Icon::CircleDashed, "Not saved yet: click (or Ctrl-S) to name and save it", cx, |this, _, window, cx| {
-                        this.run_command("w", window, cx)
-                    })
-                    .into_any_element(),
+            .when(self.current.is_none(), |d| {
+                d.child(self.icon_button(
+                    Icon::CircleDashed,
+                    "Not saved yet: click (or Ctrl-S) to name and save it",
+                    cx,
+                    |this, _, window, cx| this.run_command("w", window, cx),
+                ))
             })
             .child(send)
             .child(save)
     }
 
-    /// Right of the response tabs: the status, then copy / sample / save /
-    /// curl / wrap.
+    /// Right of the response tabs: the status, samples dropdown, raw/pretty,
+    /// copy / sample / save / curl / wrap.
     pub(super) fn render_response_actions(&self, status: Div, cx: &mut Context<Self>) -> Div {
+        let t = &self.theme;
+        let size = self.settings.ui_font_size;
         let has_response =
             self.last.is_some() || self.response.editor.buffer.line_count() > 1 || !self.response.editor.buffer.line(0).is_empty();
-        let wrap_color = if self.settings.wrap { self.theme.accent } else { self.theme.muted };
+        let can_toggle_raw = self.last.as_ref().and_then(|l| l.response.bytes()).is_some_and(|b| {
+            let ct = self.last.as_ref().map_or("", |l| l.response.content_type());
+            pretty::detect(ct, b) != BodyKind::Binary
+        });
+        let sample_count = self.current.as_deref().and_then(|id| self.workspace.request(id)).map_or(0, |e| e.file.samples.len());
+        let wrap_color = if self.settings.wrap { t.accent } else { t.muted };
+        let raw_color = if self.response_raw { t.accent } else { t.muted };
         div()
             .flex()
             .items_center()
             .gap(px(2.))
             .min_w(px(0.))
             .child(div().min_w(px(0.)).truncate().pr(px(6.)).child(status))
+            .when(sample_count > 0, |d| {
+                d.child(
+                    self.clickable(Style::Plain, cx, |this, event, _, _| {
+                        let at = gpui::point(event.position.x, event.position.y + px(14.));
+                        this.open_samples_menu(at);
+                    })
+                    .px(px(6.))
+                    .py(px(1.))
+                    .text_size(px(size - 1.5))
+                    .text_color(rgb(t.fg))
+                    .child(format!("Samples {sample_count}"))
+                    .child(Icon::ChevronDown.draw(size - 3., t.muted)),
+                )
+            })
+            .when(can_toggle_raw, |d| {
+                d.child(self.icon_button_colored(
+                    Icon::FileText,
+                    if self.response_raw { "Showing raw response: click for pretty" } else { "Show raw response" },
+                    raw_color,
+                    cx,
+                    |this, _, _, _| this.toggle_response_raw(),
+                ))
+            })
             .when(has_response, |d| {
                 d.child(self.icon_button(Icon::Copy, "Copy the response", cx, |this, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(this.response.text()));

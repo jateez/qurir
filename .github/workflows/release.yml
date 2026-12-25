@@ -1,47 +1,64 @@
-# Push a version tag to publish a release:
+# Release & Pre-release CD:
 #
-#   git tag v0.1.0 && git push origin v0.1.0
-#
-# The tag must match `version` in Cargo.toml. The Windows app is tested,
-# built from that exact commit, and attached to a GitHub release with its
-# SHA-256 checksum.
+# - Push to `release` or `release/**`: runs tests, builds the Windows exe, and
+#   publishes/updates a pre-release (`v<version>-rc`) for testing before merging
+#   into `main`.
+# - Push a version tag `v*.*.*` (on the clean, stable `main` branch): verifies
+#   the tag matches `Cargo.toml`, tests, builds, publishes the final GitHub
+#   Release with SHA-256 checksum, and downloads the exe back to verify it.
 name: Release
 
 on:
   push:
+    branches: [release, "release/**"]
     tags: ["v*.*.*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   windows:
     name: Build and publish (Windows)
     runs-on: windows-latest
     timeout-minutes: 60
-    # Only this job may create the release.
+    # Only this job may create or update releases.
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Tag matches Cargo.toml
+      - name: Determine release version & mode
+        id: meta
         shell: bash
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
-            exit 1
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+              exit 1
+            fi
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            echo "title=Qurir $GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          else
+            short_sha="${GITHUB_SHA::7}"
+            echo "tag=v${version}-rc" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "title=Qurir v${version} RC (${short_sha})" >> "$GITHUB_OUTPUT"
           fi
       - name: Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
-      # main's Windows build (CI), so only what changed compiles. Read only:
-      # a release never writes the cache.
+      # Shares cache with CI so only what changed compiles.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: windows
-          save-if: false
+          save-if: ${{ steps.meta.outputs.prerelease == 'true' }}
       - name: Tests
         run: cargo test --workspace --locked
       - name: Release build
@@ -49,8 +66,9 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          name="qurir-$GITHUB_REF_NAME-windows-x64"
-          mkdir dist
+          tag="${{ steps.meta.outputs.tag }}"
+          name="qurir-${tag}-windows-x64"
+          mkdir -p dist
           cp target/release/qurir.exe "dist/$name.exe"
           (cd dist && sha256sum "$name.exe" > "$name.exe.sha256")
           cat dist/*.sha256
@@ -58,7 +76,19 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "Qurir $GITHUB_REF_NAME" --generate-notes --verify-tag
+        run: |
+          tag="${{ steps.meta.outputs.tag }}"
+          title="${{ steps.meta.outputs.title }}"
+          if [ "${{ steps.meta.outputs.prerelease }}" = "true" ]; then
+            if gh release view "$tag" >/dev/null 2>&1; then
+              gh release upload "$tag" dist/* --clobber
+              gh release edit "$tag" --title "$title" --target "$GITHUB_SHA" --prerelease
+            else
+              gh release create "$tag" dist/* --title "$title" --target "$GITHUB_SHA" --prerelease --generate-notes
+            fi
+          else
+            gh release create "$tag" dist/* --title "$title" --generate-notes --verify-tag
+          fi
       # The run fails unless the release really has the exe: downloaded
       # back from GitHub, it must match the checksum and start as a Windows
       # program ("MZ").
@@ -67,11 +97,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          name="qurir-$GITHUB_REF_NAME-windows-x64"
-          mkdir check && cd check
-          gh release download "$GITHUB_REF_NAME" --pattern "$name.exe" --pattern "$name.exe.sha256"
+          tag="${{ steps.meta.outputs.tag }}"
+          name="qurir-${tag}-windows-x64"
+          mkdir -p check && cd check
+          gh release download "$tag" --pattern "$name.exe" --pattern "$name.exe.sha256"
           sha256sum --check "$name.exe.sha256"
           [ "$(head -c 2 "$name.exe")" = "MZ" ] || { echo "::error::$name.exe is not a Windows executable"; exit 1; }
           size=$(stat -c %s "$name.exe")
           [ "$size" -gt 1000000 ] || { echo "::error::$name.exe is only $size bytes"; exit 1; }
-          echo "Release $GITHUB_REF_NAME has $name.exe ($size bytes), checksum OK"
+          echo "Release $tag has $name.exe ($size bytes), checksum OK"

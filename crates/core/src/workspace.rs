@@ -93,6 +93,24 @@ pub struct ResolvedSpec {
 }
 
 impl Workspace {
+    /// Whether `dir` already looks like an OpenCollection / Qurir workspace.
+    pub fn is_workspace(dir: &Path) -> bool {
+        dir.join("opencollection.yml").is_file() || dir.join("requests").is_dir()
+    }
+
+    /// Immediate subdirectories of `dir` that are workspaces, sorted by path.
+    pub fn discover_children(dir: &Path) -> Vec<PathBuf> {
+        let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+        let mut found: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir() && Self::is_workspace(p)).collect();
+        found.sort();
+        found
+    }
+
+    /// Whether `dir` has no entries yet (safe to initialize without asking).
+    pub fn is_empty_dir(dir: &Path) -> bool {
+        fs::read_dir(dir).map(|mut it| it.next().is_none()).unwrap_or(true)
+    }
+
     pub fn create(root: &Path, name: &str) -> Result<Workspace> {
         fs::create_dir_all(root.join("requests"))?;
         fs::create_dir_all(root.join("environments"))?;
@@ -318,6 +336,18 @@ impl Workspace {
         Ok(())
     }
 
+    /// Delete an environment file from the workspace.
+    pub fn delete_environment(&mut self, name: &str) -> Result<()> {
+        let index = self
+            .environments
+            .iter()
+            .position(|e| e.file.name.eq_ignore_ascii_case(name))
+            .with_context(|| format!("no environment named {name}"))?;
+        fs::remove_file(&self.environments[index].path).with_context(|| format!("deleting {}", self.environments[index].path.display()))?;
+        self.environments.remove(index);
+        Ok(())
+    }
+
     /// Untracked local state: history, cookies.
     pub fn local_dir(&self) -> PathBuf {
         self.root.join(".apiclient")
@@ -530,5 +560,29 @@ mod tests {
         ws.save_request("auth/health", ItemFile::default()).unwrap();
         assert!(ws.move_request("health", "auth", None).is_err());
         assert!(ws.request("health").is_some());
+    }
+
+    #[test]
+    fn detects_workspaces_and_child_workspaces_without_writing() {
+        let parent = tempfile::tempdir().unwrap();
+        assert!(!Workspace::is_workspace(parent.path()));
+        assert!(Workspace::is_empty_dir(parent.path()));
+
+        let a = parent.path().join("alpha");
+        let b = parent.path().join("beta");
+        let plain = parent.path().join("notes");
+        Workspace::create(&a, "Alpha").unwrap();
+        Workspace::create(&b, "Beta").unwrap();
+        fs::create_dir_all(&plain).unwrap();
+
+        assert!(!Workspace::is_workspace(parent.path()));
+        assert!(!Workspace::is_empty_dir(parent.path()));
+        assert_eq!(Workspace::discover_children(parent.path()), vec![a.clone(), b]);
+
+        let mut ws = Workspace::load(&a).unwrap();
+        ws.save_environment(EnvironmentFile { name: "dev".into(), ..Default::default() }).unwrap();
+        assert!(ws.environment("dev").is_some());
+        ws.delete_environment("dev").unwrap();
+        assert!(ws.environment("dev").is_none());
     }
 }

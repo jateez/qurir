@@ -5,60 +5,106 @@ use super::*;
 
 impl Qurir {
     pub(super) fn send(&mut self, cx: &mut Context<Self>) {
+        let Some(tab_id) = self.active_tab_id() else {
+            return self.info("No open request: Ctrl-T for a new one");
+        };
         let client = match self.client() {
             Ok(client) => client,
             Err(e) => return self.error(format!("{e:#}")),
         };
         let workspace = self.workspace.clone();
-        let id = self.current.clone().unwrap_or_default();
+        let origin_id = self.current.clone().unwrap_or_default();
         let mut http = self.current_spec();
         resolve_file_fields(&mut http, &self.path_style);
         let mut vars = self.vars.clone();
         let scripts = if self.trusted { Scripts::Run } else { Scripts::Skip };
         let spill_dir = std::env::temp_dir().join("qurir");
+        let history_path = self.history_path.clone();
+        let secrets = self.secret_values();
 
         self.generation += 1;
         let generation = self.generation;
-        self.send_started = Some(Instant::now());
         self.note = None;
 
         let sent = http.clone();
-        let work = cx.background_executor().spawn(async move {
+        let bg = cx.background_executor().clone();
+        let bg_for_tick = bg.clone();
+        let origin_for_work = origin_id.clone();
+        let work = bg.spawn(async move {
             let _ = std::fs::create_dir_all(&spill_dir);
-            let result = runner::execute(&workspace, &id, &http, &mut vars, Sender { client: &client, spill_dir: &spill_dir, scripts });
+            let result =
+                runner::execute(&workspace, &origin_for_work, &http, &mut vars, Sender { client: &client, spill_dir: &spill_dir, scripts });
             let shown = result.as_ref().ok().map(|exec| show_body(&exec.response));
-            (result, shown, vars)
+            // Record SQLite history off the UI thread so frame redraws never hitch.
+            let history_err = match (&result, history_path) {
+                (Ok(exec), Some(path)) => History::open(&path)
+                    .and_then(|h| h.record(&origin_for_work, &exec.request, &exec.response, &secrets))
+                    .err()
+                    .map(|e| format!("history: {e:#}")),
+                _ => None,
+            };
+            (result, shown, vars, history_err)
         });
-        self.sending = Some(cx.spawn(async move |this, cx| {
-            let (result, shown, vars) = work.await;
+        let task = cx.spawn(async move |this, cx| {
+            let (result, shown, vars, history_err) = work.await;
             let _ = this.update(cx, |this, cx| {
-                if this.generation == generation {
-                    this.finish_send(result, shown, vars, sent);
+                this.finish_send(tab_id, generation, &origin_id, result, shown, vars, sent, history_err);
+                cx.notify();
+            });
+        });
+        // Smooth 100ms elapsed-time ticker while this tab stays in view.
+        let ticker = cx.spawn(async move |this, cx| loop {
+            bg_for_tick.timer(Duration::from_millis(100)).await;
+            let keep_going = this.update(cx, |this, cx| {
+                let alive = this.in_flight.get(&tab_id).is_some_and(|f| f.generation == generation);
+                if alive && this.active_tab_id() == Some(tab_id) {
                     cx.notify();
                 }
+                alive
             });
-        }));
+            if !matches!(keep_going, Ok(true)) {
+                break;
+            }
+        });
+        self.in_flight.insert(tab_id, InFlight { generation, started: Instant::now(), _task: task, _ticker: ticker });
     }
 
     pub(super) fn cancel_send(&mut self) {
         // Dropping the task drops the result; the request itself finishes
         // on its thread and is ignored.
-        if self.sending.take().is_some() {
-            self.generation += 1;
-            self.send_started = None;
-            self.info("Cancelled");
+        if let Some(tab_id) = self.active_tab_id() {
+            if self.in_flight.remove(&tab_id).is_some() {
+                self.generation += 1;
+                self.info("Cancelled");
+            }
         }
     }
 
-    pub(super) fn finish_send(&mut self, result: Result<Execution>, shown: Option<Shown>, vars: Vars, sent: HttpSpec) {
-        self.sending = None;
-        self.send_started = None;
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finish_send(
+        &mut self,
+        tab_id: u64,
+        generation: u64,
+        origin_id: &str,
+        result: Result<Execution>,
+        shown: Option<Shown>,
+        vars: Vars,
+        sent: HttpSpec,
+        history_err: Option<String>,
+    ) {
+        if !self.in_flight.get(&tab_id).is_some_and(|f| f.generation == generation) {
+            return;
+        }
+        self.in_flight.remove(&tab_id);
+        let is_active = self.active_tab_id() == Some(tab_id);
         // Even a failed send may have set cookies on the way (redirects).
         self.save_cookies();
         let exec = match result {
             Ok(exec) => exec,
             Err(e) => {
-                self.status_line = None;
+                if is_active {
+                    self.status_line = None;
+                }
                 return self.error(format!("{e:#}"));
             }
         };
@@ -66,28 +112,67 @@ impl Qurir {
         self.persist_vars();
         self.refresh_completion_words();
 
-        let secrets = self.secret_values();
-        if let Some(history) = &self.history {
-            let id = self.current.clone().unwrap_or_default();
-            if let Err(e) = history.record(&id, &exec.request, &exec.response, &secrets) {
-                self.error(format!("history: {e:#}"));
-            }
+        if let Some(err) = history_err {
+            self.error(err);
         }
         for line in exec.logs.iter().rev().take(1) {
             self.info(format!("script: {line}"));
         }
 
+        let secrets = self.secret_values();
         let res = &exec.response;
-        self.status_line = Some(StatusInfo {
-            timing: Some((res.elapsed, res.waiting)),
-            size: Some(res.size()),
-            ..StatusInfo::new(res.status, format!("{} {}", res.status, res.reason).trim_end().to_string())
-        });
+        let label = format!("{} {}", res.status, res.reason).trim_end().to_string();
+        let status =
+            StatusInfo { timing: Some((res.elapsed, res.waiting)), size: Some(res.size()), ..StatusInfo::new(res.status, label.clone()) };
         let shown = shown.unwrap_or(Shown { text: String::new(), language: Language::Plain });
-        self.response.editor.set_text(&shown.text);
-        self.response.language = shown.language;
-        self.response_headers.editor.set_text(&headers_text(&res.headers));
-        self.last = Some(LastResponse { response: exec.response, sent });
+        let headers = headers_text(&res.headers);
+        let sent_text = format_sent_request(&exec.request, &res.final_url, &secrets);
+        let last = LastResponse { response: exec.response, sent };
+
+        if is_active {
+            self.status_line = Some(status);
+            self.response.editor.set_text(&shown.text);
+            self.response.language = shown.language;
+            self.response_headers.editor.set_text(&headers);
+            self.response_sent.editor.set_text(&sent_text);
+            self.response_raw = false;
+            self.last = Some(last);
+        } else if let Some(tab) = self.tabs.iter_mut().find(|t| t.tab_id == tab_id) {
+            if shown.text.len() <= 2 * 1024 * 1024 {
+                tab.view = Some(tabs::ResponseView {
+                    text: shown.text,
+                    language: shown.language,
+                    headers,
+                    sent_text,
+                    raw: false,
+                    status: Some(status),
+                    last: Some(last).filter(|l| l.response.bytes().is_some()),
+                });
+            }
+            let who = if origin_id.is_empty() { "New request" } else { origin_id };
+            self.info(format!("{label}  ·  {who}"));
+        }
+    }
+
+    /// Switch the response view between pretty-printed and raw body text.
+    pub(super) fn toggle_response_raw(&mut self) {
+        let Some(last) = &self.last else { return };
+        let Some(bytes) = last.response.bytes() else { return };
+        let kind = pretty::detect(last.response.content_type(), bytes);
+        if kind == BodyKind::Binary {
+            return;
+        }
+        self.response_raw = !self.response_raw;
+        let text = String::from_utf8_lossy(bytes);
+        if self.response_raw {
+            self.response.editor.set_text(&text);
+            self.response.language = Language::Plain;
+            self.info("Raw response");
+        } else {
+            self.response.editor.set_text(&pretty::pretty(kind, &text));
+            self.response.language = language_for(kind);
+            self.info("Pretty response");
+        }
     }
 
     /// Script captures that belong to the environment are written back to
@@ -106,14 +191,29 @@ impl Qurir {
     }
 
     pub(super) fn copy_curl(&mut self, cx: &mut Context<Self>) {
+        self.copy_curl_for(None, cx);
+    }
+
+    pub(super) fn copy_curl_for(&mut self, override_shell: Option<curl::Shell>, cx: &mut Context<Self>) {
         let mut vars = self.vars.clone();
         let id = self.current.clone().unwrap_or_default();
         let scripts = if self.trusted { Scripts::Run } else { Scripts::Skip };
         match runner::preview(&self.workspace, &id, &self.current_spec(), &mut vars, scripts) {
             Ok(request) => {
-                let shell = if cfg!(windows) { curl::Shell::PowerShell } else { curl::Shell::Posix };
+                let shell = override_shell.unwrap_or(match self.settings.curl_shell {
+                    crate::settings::CurlShell::Posix => curl::Shell::Posix,
+                    crate::settings::CurlShell::PowerShell => curl::Shell::PowerShell,
+                    crate::settings::CurlShell::Auto => {
+                        if cfg!(windows) {
+                            curl::Shell::PowerShell
+                        } else {
+                            curl::Shell::Posix
+                        }
+                    }
+                });
                 cx.write_to_clipboard(ClipboardItem::new_string(curl::to_curl(&request, shell)));
-                self.info("Copied as curl (it includes your auth headers)");
+                let kind = if shell == curl::Shell::PowerShell { "PowerShell" } else { "bash/WSL" };
+                self.info(format!("Copied as curl ({kind}; includes your auth headers)"));
             }
             Err(e) => self.error(format!("{e:#}")),
         }
@@ -301,4 +401,51 @@ pub(super) fn language_for(kind: BodyKind) -> Language {
 
 pub(super) fn headers_text(headers: &[(String, String)]) -> String {
     headers.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("\n")
+}
+
+/// Human-readable view of the resolved request that actually went over the wire
+/// (secrets masked, final URL shown if redirected).
+pub(super) fn format_sent_request(req: &qurir_core::request::PreparedRequest, final_url: &str, secrets: &[String]) -> String {
+    let mask = |s: &str| env::mask(s, secrets);
+    let mut out = format!("{} {}\n", req.method, mask(&req.url));
+    if !final_url.is_empty() && final_url != req.url {
+        out.push_str(&format!("→ Final URL: {}\n", mask(final_url)));
+    }
+    if !req.headers.is_empty() {
+        out.push('\n');
+        for (k, v) in &req.headers {
+            let masked = if matches!(k.to_ascii_lowercase().as_str(), "authorization" | "cookie" | "x-api-key" | "proxy-authorization") {
+                "••••••".to_string()
+            } else {
+                mask(v)
+            };
+            out.push_str(&format!("{k}: {masked}\n"));
+        }
+    }
+    match &req.body {
+        qurir_core::request::PreparedBody::None => {}
+        qurir_core::request::PreparedBody::Text(text) => {
+            out.push('\n');
+            out.push_str(&mask(text));
+        }
+        qurir_core::request::PreparedBody::Form(fields) => {
+            out.push('\n');
+            for (k, v) in fields {
+                out.push_str(&format!("{k}={}\n", mask(v)));
+            }
+        }
+        qurir_core::request::PreparedBody::Multipart(parts) => {
+            out.push('\n');
+            for part in parts {
+                match &part.value {
+                    qurir_core::request::PartValue::Text(v) => out.push_str(&format!("{}={}\n", part.name, mask(v))),
+                    qurir_core::request::PartValue::File(p) => out.push_str(&format!("{}=@{p}\n", part.name)),
+                }
+            }
+        }
+        qurir_core::request::PreparedBody::File(path) => {
+            out.push_str(&format!("\n<file: {path}>"));
+        }
+    }
+    out.trim_end().to_string()
 }

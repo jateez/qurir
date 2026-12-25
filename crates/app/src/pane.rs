@@ -576,8 +576,9 @@ impl TextPane {
                     .justify_center()
                     .child(crate::icons::Icon::Check.draw(ui - 4., theme.bg))
             };
+            let row_group = SharedString::from(format!("kv-row-{n}"));
             div()
-                .group("kv-row")
+                .group(row_group.clone())
                 .flex()
                 .h(px(lh))
                 .border_b_1()
@@ -590,7 +591,7 @@ impl TextPane {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(!table.fixed_names, |d| d.child(checkbox)),
+                        .when(!table.fixed_names, |d| d.cursor_pointer().hover(|s| s.bg(rgb(theme.surface))).child(checkbox)),
                 )
                 .child(
                     div()
@@ -604,18 +605,15 @@ impl TextPane {
                         .child(cell(false, name_cap)),
                 )
                 .child(div().flex_1().min_w(px(0.)).px(px(CELL_PAD)).overflow_hidden().child(cell(true, value_cap)))
-                .child(
-                    div()
-                        .w(px(REMOVE_W))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .opacity(0.)
-                        .when(!table.fixed_names, |d| {
-                            d.group_hover("kv-row", |s| s.opacity(1.)).child(crate::icons::Icon::X.draw(ui - 2., theme.muted))
-                        }),
-                )
+                .child(div().w(px(REMOVE_W)).flex_shrink_0().flex().items_center().justify_center().opacity(0.).when(
+                    !table.fixed_names,
+                    |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(rgb(theme.surface)))
+                            .group_hover(row_group, |s| s.opacity(1.))
+                            .child(crate::icons::Icon::X.draw(ui - 2., theme.muted))
+                    },
+                ))
         });
         let rows: Vec<Div> = rows.collect();
 
@@ -624,6 +622,8 @@ impl TextPane {
                 .flex()
                 .items_center()
                 .h(px(lh))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(theme.surface)).text_color(rgb(theme.fg)))
                 .text_color(rgb(theme.muted))
                 .child(
                     div().w(px(CHECK_W)).flex_shrink_0().flex().justify_center().child(crate::icons::Icon::Plus.draw(ui - 2., theme.muted)),

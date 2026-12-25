@@ -85,10 +85,10 @@ impl Qurir {
         }
     }
 
-    pub(super) fn render_overlay(&self, window_height: f32, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn render_overlay(&self, window_size: gpui::Size<gpui::Pixels>, cx: &mut Context<Self>) -> Option<Div> {
         let panel = match self.overlay.as_ref()? {
-            Overlay::Shortcuts => self.render_help(window_height, cx),
-            Overlay::QuickLook(at) => self.render_quick_look(*at, cx),
+            Overlay::Shortcuts => self.render_help(f32::from(window_size.height), cx),
+            Overlay::QuickLook(at) => self.render_quick_look(*at, window_size, cx),
             Overlay::Cookies => self.render_cookies(cx),
         };
         let centred = !matches!(self.overlay, Some(Overlay::QuickLook(_)));
@@ -176,7 +176,7 @@ impl Qurir {
     }
 
     /// The variables in use: from the environment, and any set this session.
-    fn render_quick_look(&self, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) -> Div {
+    fn render_quick_look(&self, at: gpui::Point<gpui::Pixels>, window_size: gpui::Size<gpui::Pixels>, cx: &mut Context<Self>) -> Div {
         let t = &self.theme;
         let file = self.environment_file();
         let title = self.environment.clone().unwrap_or_else(|| "No environment".into());
@@ -198,10 +198,13 @@ impl Qurir {
         let rows: Vec<Div> = rows.collect();
         let empty = rows.is_empty();
         let has_env = self.environment.is_some();
-        self.panel(title, Icon::Eye, 460.)
+        let width = 460.;
+        let x = (f32::from(at.x) - 200.).clamp(8., (f32::from(window_size.width) - width - 8.).max(8.));
+        let y = f32::from(at.y).clamp(8., (f32::from(window_size.height) - 200.).max(8.));
+        self.panel(title, Icon::Eye, width)
             .absolute()
-            .top(at.y)
-            .left((at.x - px(200.)).max(px(8.)))
+            .top(px(y))
+            .left(px(x))
             .child(
                 div()
                     .id("quick-look")
@@ -320,8 +323,8 @@ impl Qurir {
             )
     }
 
-    /// The value of the `{{variable}}` under the mouse, near the mouse.
-    pub(super) fn render_variable_tip(&self) -> Option<Div> {
+    /// The value of the `{{variable}}` under the mouse, near the mouse, clamped to the window.
+    pub(super) fn render_variable_tip(&self, window_size: gpui::Size<gpui::Pixels>) -> Option<Div> {
         let (name, at) = self.hover.as_ref()?;
         let t = &self.theme;
         let secret = self.environment_file().is_some_and(|f| f.variables.iter().any(|v| &v.name == name && v.is_secret()));
@@ -334,12 +337,17 @@ impl Qurir {
                 (env, t.error)
             }
         };
+        let tip_w = 420.;
+        let tip_h = 34.;
+        let x = f32::from(at.x).clamp(8., (f32::from(window_size.width) - tip_w - 8.).max(8.));
+        let raw_y = f32::from(at.y) + 18.;
+        let y = if raw_y + tip_h > f32::from(window_size.height) - 28. { (f32::from(at.y) - tip_h - 6.).max(8.) } else { raw_y };
         Some(
             div()
                 .absolute()
-                .left(at.x)
-                .top(at.y + px(18.))
-                .max_w(px(420.))
+                .left(px(x))
+                .top(px(y))
+                .max_w(px(tip_w))
                 .px(px(8.))
                 .py(px(4.))
                 .flex()

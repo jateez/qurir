@@ -90,6 +90,20 @@ impl Picker {
         picker
     }
 
+    /// Append asynchronously loaded items while preserving the user's query
+    /// and highlighted item (if still present).
+    pub fn extend_items(&mut self, extra: Vec<PickerItem>) {
+        if extra.is_empty() {
+            return;
+        }
+        let current_value = self.chosen().map(|i| i.value.clone());
+        self.items.extend(extra);
+        self.refilter();
+        if let Some(val) = current_value {
+            self.select(|i| i.value == val);
+        }
+    }
+
     pub fn push(&mut self, c: char) {
         self.query.push(c);
         self.refilter();

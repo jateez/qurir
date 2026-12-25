@@ -111,14 +111,38 @@ impl RequestTab {
 enum ResponseTab {
     Body,
     Headers,
+    Sent,
+}
+
+impl ResponseTab {
+    const ALL: [ResponseTab; 3] = [ResponseTab::Body, ResponseTab::Headers, ResponseTab::Sent];
+
+    fn index(self) -> usize {
+        Self::ALL.iter().position(|t| *t == self).unwrap_or(0)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            ResponseTab::Body => "body",
+            ResponseTab::Headers => "headers",
+            ResponseTab::Sent => "sent",
+        }
+    }
 }
 
 /// One line of the sidebar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SidebarRow {
-    Folder(String),
+    Folder {
+        path: String,
+        label: String,
+        depth: usize,
+    },
     /// An index into the workspace's requests.
-    Request(usize),
+    Request {
+        index: usize,
+        depth: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +160,15 @@ struct Shown {
 struct LastResponse {
     response: Response,
     sent: HttpSpec,
+}
+
+/// An HTTP send running for one tab, plus a light timer that ticks the
+/// elapsed counter while that tab is visible.
+struct InFlight {
+    generation: u64,
+    started: Instant,
+    _task: Task<()>,
+    _ticker: Task<()>,
 }
 
 /// What the response bar shows: a coloured status, then time and size.
@@ -201,6 +234,8 @@ pub struct Qurir {
     has_scripts: bool,
     secrets: env::Secrets,
     history: Option<History>,
+    /// Path to this workspace's SQLite history file (on local disk, never inside the workspace).
+    history_path: Option<PathBuf>,
     /// Open request id; `None` is an unsaved scratch request.
     current: Option<String>,
     saved_text: RequestText,
@@ -226,6 +261,10 @@ pub struct Qurir {
     params: TextPane,
     response: TextPane,
     response_headers: TextPane,
+    /// What actually went over the wire (resolved URL, headers, body).
+    response_sent: TextPane,
+    /// Show the raw unformatted response body instead of pretty-printed.
+    response_raw: bool,
     /// The auth fields, as `name: value` lines (a fixed table).
     auth: TextPane,
     /// One of `form::AUTH_TYPES`.
@@ -241,8 +280,12 @@ pub struct Qurir {
     request_share: f32,
     sidebar_index: usize,
     sidebar_top: usize,
+    /// Keep `sidebar_index` scrolled into view on the next draw (paused during mouse-wheel scroll).
+    sidebar_follow_selection: bool,
     /// Folders folded shut in the sidebar.
     collapsed: HashSet<String>,
+    /// Whether the Chains section at the bottom of the sidebar is expanded.
+    chains_open: bool,
     /// An open dropdown or right-click menu.
     menu: Option<menus::PopupMenu>,
     env_editor: Option<env_editor::EnvEditor>,
@@ -254,6 +297,7 @@ pub struct Qurir {
     /// Open requests, left to right; the active one is in the editors.
     tabs: Vec<tabs::OpenTab>,
     active_tab: usize,
+    next_tab_id: u64,
     /// Closed tabs, newest last, for Ctrl-Shift-T.
     closed_tabs: Vec<tabs::ClosedTab>,
     /// A tab with unsaved changes asked to close once.
@@ -277,9 +321,11 @@ pub struct Qurir {
     last: Option<LastResponse>,
     status_line: Option<StatusInfo>,
 
-    sending: Option<Task<()>>,
-    send_started: Option<Instant>,
+    /// Active sends keyed by `OpenTab::tab_id`, so switching tabs never mixes responses.
+    in_flight: HashMap<u64, InFlight>,
     generation: u64,
+    /// Async loader for cross-workspace search (`Space fa`).
+    picker_task: Option<Task<()>>,
 
     command: Option<CommandLine>,
     command_history: Vec<String>,
@@ -327,6 +373,7 @@ impl Qurir {
             has_scripts: false,
             secrets: env::Secrets::new("scratch"),
             history: None,
+            history_path: None,
             current: None,
             saved_text: RequestText::default(),
             saved_method: "GET".into(),
@@ -342,6 +389,8 @@ impl Qurir {
             params: TextPane::new("", Language::Plain),
             response: TextPane::read_only("", Language::Plain),
             response_headers: TextPane::read_only("", Language::Plain),
+            response_sent: TextPane::read_only("", Language::Plain),
+            response_raw: false,
             auth: TextPane::new("", Language::Plain),
             auth_kind: "inherit".into(),
             pane: Pane::Url,
@@ -352,14 +401,17 @@ impl Qurir {
             request_share: layout::DEFAULT_SHARE,
             sidebar_index: 0,
             sidebar_top: 0,
+            sidebar_follow_selection: true,
             collapsed: HashSet::new(),
+            chains_open: true,
             menu: None,
             env_editor: None,
             settings_scroll: gpui::ScrollHandle::new(),
             find: None,
             hover: None,
-            tabs: vec![tabs::OpenTab::default()],
+            tabs: vec![tabs::OpenTab::new(1)],
             active_tab: 0,
+            next_tab_id: 2,
             closed_tabs: Vec::new(),
             closing_tab: None,
             overlay: None,
@@ -372,9 +424,9 @@ impl Qurir {
             command_hints: Vec::new(),
             last: None,
             status_line: None,
-            sending: None,
-            send_started: None,
+            in_flight: HashMap::new(),
             generation: 0,
+            picker_task: None,
             command: None,
             command_history: Vec::new(),
             command_history_index: None,
@@ -395,8 +447,20 @@ impl Qurir {
 
         let start = open.or_else(|| this.settings.recent_workspaces.first().cloned());
         if let Some(root) = start {
-            if let Err(e) = this.open_workspace(&root) {
-                this.error(format!("{e:#}"));
+            if Workspace::is_workspace(&root) {
+                if let Err(e) = this.open_workspace(&root) {
+                    this.error(format!("{e:#}"));
+                }
+            } else {
+                let children = Workspace::discover_children(&root);
+                if let Some(first) = children.first().cloned() {
+                    for child in children.iter().rev() {
+                        this.settings.remember_workspace(child.clone());
+                    }
+                    let _ = this.open_workspace(&first);
+                } else if let Err(e) = this.open_workspace(&root) {
+                    this.error(format!("{e:#}"));
+                }
             }
         }
         this.restore(session);
@@ -446,6 +510,7 @@ impl Qurir {
             &mut self.auth,
             &mut self.response,
             &mut self.response_headers,
+            &mut self.response_sent,
         ] {
             pane.editor.set_modal(vim);
         }
@@ -453,7 +518,9 @@ impl Qurir {
             pane.editor.set_auto_complete(auto);
         }
         self.refresh_tables();
-        for pane in [&mut self.body, &mut self.headers, &mut self.params, &mut self.response, &mut self.response_headers] {
+        for pane in
+            [&mut self.body, &mut self.headers, &mut self.params, &mut self.response, &mut self.response_headers, &mut self.response_sent]
+        {
             pane.wrap = self.settings.wrap;
         }
         self.body.editor.set_formatter(Box::new(format_body));
@@ -490,15 +557,49 @@ impl Qurir {
         self.auth.table = Some(Table { separator: ':', fixed_names: true, name_title: "Field", value_title: "Value", add_hint: "" });
     }
 
+    pub(super) fn alloc_tab_id(&mut self) -> u64 {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        id
+    }
+
+    pub(super) fn active_tab_id(&self) -> Option<u64> {
+        self.tabs.get(self.active_tab).map(|t| t.tab_id)
+    }
+
+    pub(super) fn is_active_sending(&self) -> bool {
+        self.active_tab_id().is_some_and(|id| self.in_flight.contains_key(&id))
+    }
+
+    pub(super) fn active_send_started(&self) -> Option<Instant> {
+        self.active_tab_id().and_then(|id| self.in_flight.get(&id).map(|f| f.started))
+    }
+
     fn open_workspace(&mut self, root: &Path) -> Result<()> {
         let workspace = Workspace::load(root).with_context(|| format!("can't open {}", root.display()))?;
+        if self.settings.wsl_home.is_none() {
+            if let Some(inferred) = paths::infer_wsl_home(root, &self.settings.wsl_distro) {
+                self.settings.wsl_home = Some(inferred);
+                self.path_style = PathStyle::native(&self.settings.wsl_distro, self.settings.wsl_home.as_deref());
+            }
+        }
         self.secrets = env::Secrets::new(&workspace.name());
-        self.history = History::open(&workspace.local_dir().join("history.db")).ok();
+        self.history_path = history_dir().map(|d| History::path_for_workspace(&d, &workspace.root));
+        self.history = self.history_path.as_deref().and_then(|path| match History::open(path) {
+            Ok(h) => Some(h),
+            Err(e) => {
+                log::warn!("history unavailable at {}: {e:#}", path.display());
+                None
+            }
+        });
         self.trusted = self.settings.is_trusted(&workspace.root);
         self.has_scripts = has_rhai_scripts(&workspace);
         self.workspace = Arc::new(workspace);
         self.drafts.clear();
-        self.tabs = vec![tabs::OpenTab::default()];
+        self.in_flight.clear();
+        self.picker_task = None;
+        let tab_id = self.alloc_tab_id();
+        self.tabs = vec![tabs::OpenTab::new(tab_id)];
         self.active_tab = 0;
         self.closed_tabs.clear();
         self.closing_tab = None;
@@ -506,6 +607,8 @@ impl Qurir {
         self.save_cookies();
         self.clients.clear();
         self.sidebar_index = 0;
+        self.sidebar_top = 0;
+        self.sidebar_follow_selection = true;
         self.select_environment(None);
 
         self.settings.remember_workspace(root.to_path_buf());
@@ -551,6 +654,7 @@ impl Qurir {
         if let Some(id) = &id {
             if let Some(i) = self.workspace.requests.iter().position(|r| &r.id == id) {
                 self.sidebar_index = i;
+                self.sidebar_follow_selection = true;
             }
         }
         self.current = id;
@@ -717,7 +821,7 @@ impl Qurir {
             self.request_share = session.request_share;
         }
         self.request_tab = RequestTab::ALL.into_iter().find(|t| t.name() == session.request_tab).unwrap_or(RequestTab::Body);
-        self.response_tab = if session.response_tab == "headers" { ResponseTab::Headers } else { ResponseTab::Body };
+        self.response_tab = ResponseTab::ALL.into_iter().find(|t| t.name() == session.response_tab).unwrap_or(ResponseTab::Body);
         let pane = match session.pane.as_str() {
             "sidebar" => Pane::Sidebar,
             "request" => Pane::Request,
@@ -771,7 +875,7 @@ impl Qurir {
             pane: name(self.pane).into(),
             request_tab: self.request_tab.name().into(),
             tabs: self.tabs.iter().filter_map(|t| t.id.clone()).collect(),
-            response_tab: if self.response_tab == ResponseTab::Headers { "headers" } else { "body" }.into(),
+            response_tab: self.response_tab.name().into(),
             sidebar_open: Some(self.sidebar_open),
             sidebar_width: self.sidebar_width,
             request_share: self.request_share,
@@ -1096,6 +1200,14 @@ fn cookie_dir() -> Option<std::path::PathBuf> {
         return Settings::dir().map(|d| d.join("cookies"));
     }
     dirs::data_local_dir().map(|d| d.join("qurir").join("cookies"))
+}
+
+/// Send history databases: `%LOCALAPPDATA%\qurir\history` (on local disk, never inside WSL/git workspaces).
+fn history_dir() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return Settings::dir().map(|d| d.join("history"));
+    }
+    dirs::data_local_dir().map(|d| d.join("qurir").join("history"))
 }
 #[cfg(test)]
 mod tests {

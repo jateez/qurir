@@ -137,10 +137,12 @@ pub fn from_curl(command: &str) -> Result<HttpSpec> {
     }
 
     if as_query && !data.is_empty() {
-        let sep = if spec.url.contains('?') { '&' } else { '?' };
-        spec.url = format!("{}{sep}{}", spec.url, data.join("&"));
+        for field in parse_form(&data.join("&")) {
+            spec.params.push(KeyValue::new(field.name, field.value));
+        }
         data.clear();
     }
+    extract_url_query(&mut spec);
 
     let content_type =
         spec.headers.iter().find(|h| h.name.eq_ignore_ascii_case("content-type")).map(|h| h.value.to_ascii_lowercase()).unwrap_or_default();
@@ -304,6 +306,31 @@ fn parse_form(text: &str) -> Vec<FormField> {
         .collect()
 }
 
+/// Move `?a=1&b=2` from `spec.url` into `spec.params` so the Params tab shows
+/// them cleanly.
+fn extract_url_query(spec: &mut HttpSpec) {
+    let Some(q) = spec.url.find('?') else { return };
+    let (base, rest) = spec.url.split_at(q);
+    let (query, frag) = match rest[1..].find('#') {
+        Some(h) => (&rest[1..1 + h], &rest[1 + h..]),
+        None => (&rest[1..], ""),
+    };
+    if query.is_empty() {
+        return;
+    }
+    let mut parsed = Vec::new();
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        let decode = |s: &str| urlencoding::decode(s).map(|c| c.into_owned()).unwrap_or_else(|_| s.to_string());
+        parsed.push(KeyValue::new(decode(k), decode(v)));
+    }
+    if !parsed.is_empty() {
+        parsed.extend(std::mem::take(&mut spec.params));
+        spec.params = parsed;
+        spec.url = format!("{base}{frag}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,7 +339,8 @@ mod tests {
     fn reads_chrome_copy_as_curl_for_cmd() {
         let cmd = "curl ^\"https://api.example.com/v1/items?a=1^&b=2^\" ^\r\n  -H ^\"accept: application/json^\" ^\r\n  --data-raw ^\"^{^\\^\"name^\\^\":^\\^\"x y^\\^\"^}^\"";
         let spec = from_curl(cmd).unwrap();
-        assert_eq!(spec.url, "https://api.example.com/v1/items?a=1&b=2");
+        assert_eq!(spec.url, "https://api.example.com/v1/items");
+        assert_eq!(spec.params, vec![KeyValue::new("a", "1"), KeyValue::new("b", "2")]);
         assert_eq!(spec.method, "POST");
         assert_eq!(spec.headers[0].value, "application/json");
         assert_eq!(spec.body.unwrap().data, Some(BodyData::Text(r#"{"name":"x y"}"#.into())));

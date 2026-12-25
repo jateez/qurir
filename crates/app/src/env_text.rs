@@ -17,9 +17,17 @@ use qurir_core::model::{EnvVar, EnvironmentFile};
 /// Stands for a secret's stored value.
 pub const MASK: &str = "••••••";
 
+#[cfg(windows)]
 const HEADER: &str = "\
 // One variable per line:  name = value
 // \"secret name = value\" keeps the value in Windows Credential Manager.
+// \"# name = value\" turns a variable off. Lines starting with // are notes.
+";
+
+#[cfg(not(windows))]
+const HEADER: &str = "\
+// One variable per line:  name = value
+// \"secret name = value\" keeps the value in the OS credential store.
 // \"# name = value\" turns a variable off. Lines starting with // are notes.
 ";
 

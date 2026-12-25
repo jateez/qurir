@@ -22,6 +22,11 @@ pub struct ImportReport {
 }
 
 /// Write a Postman collection into `project_root` (OpenCollection layout).
+///
+/// If `project_root` already has requests, the new collection is imported into
+/// its own top-level subfolder (`requests/<collection-slug>/`) with a
+/// `folder.yml` for collection auth/scripts so existing collections and
+/// `opencollection.yml` are never overwritten.
 pub fn import_collection(json: &str, project_root: &Path) -> Result<ImportReport> {
     let root: Value = serde_json::from_str(json).context("not valid JSON")?;
     let schema = root.pointer("/info/schema").and_then(Value::as_str).unwrap_or("");
@@ -33,23 +38,57 @@ pub fn import_collection(json: &str, project_root: &Path) -> Result<ImportReport
     let requests_dir = project_root.join("requests");
     let mut report = ImportReport::default();
 
-    let collection = CollectionFile {
-        opencollection: Some("1.0.0".into()),
-        info: Info { name: name.into(), ..Default::default() },
-        request: Some(Defaults { auth: root.get("auth").and_then(auth_from), ..Default::default() }),
-        runtime: scripts_from(&root, &mut report),
-        ..Default::default()
-    };
-    write_yaml(&project_root.join("opencollection.yml"), &collection)?;
+    let existing = Workspace::load(project_root).is_ok_and(|ws| !ws.requests.is_empty());
+    let target_dir = if existing {
+        let mut base = slug(name);
+        if base.is_empty() {
+            base = "imported".into();
+        }
+        let mut folder_slug = base.clone();
+        let mut n = 2;
+        while requests_dir.join(&folder_slug).exists() {
+            folder_slug = format!("{base}-{n}");
+            n += 1;
+        }
+        let dir = requests_dir.join(&folder_slug);
+        let folder = ItemFile {
+            info: Info { name: name.into(), kind: "folder".into(), ..Default::default() },
+            request: Some(Defaults { auth: root.get("auth").and_then(auth_from), ..Default::default() }),
+            runtime: scripts_from(&root, &mut report),
+            ..Default::default()
+        };
+        write_yaml(&dir.join("folder.yml"), &folder)?;
+        report.folders += 1;
 
-    // Collection variables become a "Postman" environment.
-    if let Some(vars) = root.get("variable").and_then(Value::as_array) {
-        let env = EnvironmentFile { name: "Postman".into(), variables: vars.iter().filter_map(var_from).collect(), ..Default::default() };
-        write_yaml(&project_root.join("environments").join("postman.yml"), &env)?;
-    }
+        if let Some(vars) = root.get("variable").and_then(Value::as_array) {
+            let variables: Vec<EnvVar> = vars.iter().filter_map(var_from).collect();
+            if !variables.is_empty() {
+                let env = EnvironmentFile { name: format!("{name} (Postman)"), variables, ..Default::default() };
+                write_yaml(&project_root.join("environments").join(format!("{folder_slug}-postman.yml")), &env)?;
+            }
+        }
+        dir
+    } else {
+        let collection = CollectionFile {
+            opencollection: Some("1.0.0".into()),
+            info: Info { name: name.into(), ..Default::default() },
+            request: Some(Defaults { auth: root.get("auth").and_then(auth_from), ..Default::default() }),
+            runtime: scripts_from(&root, &mut report),
+            ..Default::default()
+        };
+        write_yaml(&project_root.join("opencollection.yml"), &collection)?;
+
+        // Collection variables become a "Postman" environment.
+        if let Some(vars) = root.get("variable").and_then(Value::as_array) {
+            let env =
+                EnvironmentFile { name: "Postman".into(), variables: vars.iter().filter_map(var_from).collect(), ..Default::default() };
+            write_yaml(&project_root.join("environments").join("postman.yml"), &env)?;
+        }
+        requests_dir
+    };
 
     if let Some(items) = root.get("item").and_then(Value::as_array) {
-        import_items(items, &requests_dir, &mut report)?;
+        import_items(items, &target_dir, &mut report)?;
     }
     Ok(report)
 }
@@ -95,20 +134,39 @@ fn http_from(request: &Value) -> HttpSpec {
     if let Some(url) = request.as_str() {
         return HttpSpec { method: "GET".into(), url: url.into(), ..Default::default() };
     }
-    let url = match request.get("url") {
-        Some(Value::String(s)) => s.clone(),
-        Some(obj) => str_at(obj, "/raw").unwrap_or_default().to_string(),
-        None => String::new(),
+    let (url, params) = match request.get("url") {
+        Some(Value::String(s)) => (s.clone(), Vec::new()),
+        Some(obj) => {
+            let raw = str_at(obj, "/raw").unwrap_or_default();
+            let params: Vec<KeyValue> =
+                obj.get("query").and_then(Value::as_array).map(|list| list.iter().filter_map(kv_from).collect()).unwrap_or_default();
+            let clean_url = if !params.is_empty() { strip_query(raw) } else { raw.to_string() };
+            (clean_url, params)
+        }
+        None => (String::new(), Vec::new()),
     };
     let headers = request.get("header").and_then(Value::as_array).map(|list| list.iter().filter_map(kv_from).collect()).unwrap_or_default();
 
     HttpSpec {
         method: str_at(request, "/method").unwrap_or("GET").to_uppercase(),
         url,
+        params,
         headers,
         body: request.get("body").and_then(body_from),
         auth: Some(request.get("auth").and_then(auth_from).unwrap_or_else(|| AuthSpec::Mode("inherit".into()))),
         ..Default::default()
+    }
+}
+
+/// Remove the `?query` portion of a URL (keeping any `#fragment`), used when
+/// query parameters are stored structurally in `HttpSpec::params`.
+fn strip_query(raw: &str) -> String {
+    match raw.find('?') {
+        Some(q) => match raw[q..].find('#') {
+            Some(hash) => format!("{}{}", &raw[..q], &raw[q + hash..]),
+            None => raw[..q].to_string(),
+        },
+        None => raw.to_string(),
     }
 }
 
@@ -576,6 +634,8 @@ mod tests {
         let again = Workspace::load(back.path()).unwrap();
         let create = again.request("orders/create-order").unwrap().http();
         assert_eq!(create.method, "POST");
+        assert_eq!(create.url, "{{baseUrl}}/orders");
+        assert_eq!(create.params, vec![KeyValue::new("dry", "1")]);
         assert_eq!(create.headers[0], KeyValue::new("X-Client", "demo"));
         assert!(create.headers[1].disabled);
         assert_eq!(create.body.unwrap().text(), "{\"qty\": 2}");
@@ -583,5 +643,32 @@ mod tests {
         assert_eq!(again.request("orders/create-order").unwrap().file.samples[0].response.status, 201, "examples come back as samples");
         let upload = again.request("orders/upload").unwrap().http();
         assert!(upload.body.unwrap().fields()[1].is_file());
+    }
+
+    #[test]
+    fn importing_second_collection_creates_subfolder_without_clobbering() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = r#"{
+          "info": {"name": "Orders API", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+          "item": [{"name": "List", "request": {"method": "GET", "url": {"raw": "{{baseUrl}}/orders?page=1", "query": [{"key": "page", "value": "1"}, {"key": "debug", "value": "1", "disabled": true}]}}}]
+        }"#;
+        let second = r#"{
+          "info": {"name": "Billing API", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+          "auth": {"type": "bearer", "bearer": [{"key": "token", "value": "{{billingToken}}"}]},
+          "item": [{"name": "Invoices", "request": {"method": "GET", "url": {"raw": "{{baseUrl}}/invoices"}}}]
+        }"#;
+        import_collection(first, dir.path()).unwrap();
+        import_collection(second, dir.path()).unwrap();
+
+        let ws = Workspace::load(dir.path()).unwrap();
+        assert_eq!(ws.name(), "Orders API", "first collection metadata stays intact");
+        let list = ws.request("list").unwrap().http();
+        assert_eq!(list.url, "{{baseUrl}}/orders");
+        assert_eq!(list.params.len(), 2);
+        assert!(list.params[1].disabled, "disabled query params preserved");
+
+        let inv = ws.request("billing-api/invoices").unwrap();
+        let resolved = ws.resolve(&inv.id, &inv.http());
+        assert_eq!(resolved.auth, AuthConfig::Bearer { token: "{{billingToken}}".into() });
     }
 }

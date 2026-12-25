@@ -1,11 +1,14 @@
-# Every push to main and every pull request: format, lint, test on Linux
-# and Windows, and a leak check. The Windows job also builds the app.
+# Branching model:
+# - Development happens on feature/* (or fix/*) branches; PRs into release/main run CI.
+# - `release` and `release/**` are staging/release-candidate branches (run CI + RC builds).
+# - `main` stays clean and stable (final releases).
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, release, "release/**"]
   pull_request:
+    branches: [main, release, "release/**"]
   workflow_dispatch:
 
 # Read-only token: CI never writes to the repository.

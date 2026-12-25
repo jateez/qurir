@@ -17,6 +17,14 @@ pub(super) enum MenuAction {
     SelectAll(Pane),
     /// Ask again before deleting this request.
     ConfirmDelete(String),
+    /// Ask again before deleting this environment.
+    ConfirmDeleteEnv(String),
+    /// Initialize a non-empty folder as a workspace after confirmation.
+    InitWorkspace(PathBuf),
+    /// Fold or unfold every folder in the sidebar.
+    CollapseAllFolders(bool),
+    /// Open a saved sample in the response pane.
+    ShowSample(usize),
     PickNoEnvironment,
     Close,
 }
@@ -119,10 +127,103 @@ impl Qurir {
         if let Some(name) = current {
             items.push(MenuItem::new(format!("Edit {name}…"), MenuAction::Run("env edit".into())).icon(Icon::Pencil));
             items.push(MenuItem::new("Colour…", MenuAction::Prompt("envcolor ".into())).icon(Icon::Palette));
+            items.push(MenuItem::new(format!("Delete {name}…"), MenuAction::ConfirmDeleteEnv(name)).icon(Icon::Trash).danger());
         }
         self.open_menu(at, Some("Environment".into()), items);
         if let Some(menu) = &mut self.menu {
             menu.selected = menu.items.iter().position(|i| i.icon == Some(Icon::Check)).unwrap_or(0);
+        }
+    }
+
+    /// The Body tab's body-type dropdown.
+    pub(super) fn open_body_menu(&mut self, at: gpui::Point<gpui::Pixels>) {
+        let current = self.body_type_name();
+        let items = BODY_TYPES
+            .iter()
+            .map(|(short, _)| {
+                let label = match *short {
+                    "json" => "JSON",
+                    "text" => "Plain text",
+                    "xml" => "XML",
+                    "html" => "HTML",
+                    "form" => "Form URL-encoded",
+                    "multipart" => "Multipart form (files)",
+                    "none" => "No body",
+                    other => other,
+                };
+                let item = MenuItem::new(label, MenuAction::Run(format!("body {short}")));
+                if *short == current {
+                    item.icon(Icon::Check)
+                } else {
+                    item
+                }
+            })
+            .collect();
+        self.open_menu(at, Some("Body type".into()), items);
+        if let Some(menu) = &mut self.menu {
+            menu.selected = BODY_TYPES.iter().position(|(short, _)| *short == current).unwrap_or(0);
+        }
+    }
+
+    /// The response bar's Samples dropdown: view a saved sample or save the current response.
+    pub(super) fn open_samples_menu(&mut self, at: gpui::Point<gpui::Pixels>) {
+        let mut items: Vec<MenuItem> = self
+            .current
+            .as_deref()
+            .and_then(|id| self.workspace.request(id))
+            .map(|entry| {
+                entry
+                    .file
+                    .samples
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| {
+                        let status = if s.response.status == 0 { String::new() } else { format!("{} · ", s.response.status) };
+                        MenuItem::new(format!("{status}{}", s.name), MenuAction::ShowSample(i)).icon(Icon::Bookmark)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if self.last.is_some() && self.current.is_some() {
+            items.push(MenuItem::new("Save current response…", MenuAction::Run("sample".into())).icon(Icon::Plus));
+        }
+        if !items.is_empty() {
+            self.open_menu(at, Some("Samples".into()), items);
+        }
+    }
+
+    /// Right-click on a folder in the sidebar.
+    pub(super) fn open_folder_menu(&mut self, folder: String, at: gpui::Point<gpui::Pixels>) {
+        let items = vec![
+            MenuItem::new("New request in folder…", MenuAction::Prompt(format!("new {folder}/"))).icon(Icon::FilePlus),
+            MenuItem::new("Collapse all folders", MenuAction::CollapseAllFolders(true)).icon(Icon::ChevronRight),
+            MenuItem::new("Expand all folders", MenuAction::CollapseAllFolders(false)).icon(Icon::ChevronDown),
+        ];
+        self.open_menu(at, Some(format!("{folder}/")), items);
+    }
+
+    /// Ask before creating `opencollection.yml` inside a non-empty folder.
+    pub(super) fn confirm_init_workspace(&mut self, dir: PathBuf) {
+        let name = dir.file_name().map_or("this folder".into(), |n| n.to_string_lossy().into_owned());
+        let items = vec![
+            MenuItem::new(format!("Initialize {name} as a workspace"), MenuAction::InitWorkspace(dir)).icon(Icon::FolderOpen),
+            MenuItem::new("Cancel", MenuAction::Close).icon(Icon::X),
+        ];
+        let at = gpui::point(px(240.), px(90.));
+        self.open_menu(at, Some(format!("{name} isn't empty — create workspace files here?")), items);
+        if let Some(menu) = &mut self.menu {
+            menu.selected = 1;
+        }
+    }
+
+    pub(super) fn confirm_delete_env(&mut self, name: String, at: gpui::Point<gpui::Pixels>) {
+        let items = vec![
+            MenuItem::new(format!("Delete {name}"), MenuAction::Run(format!("env delete {name}"))).icon(Icon::Trash).danger(),
+            MenuItem::new("Cancel", MenuAction::Close).icon(Icon::X),
+        ];
+        self.open_menu(at, Some("Delete this environment and its secrets?".into()), items);
+        if let Some(menu) = &mut self.menu {
+            menu.selected = 1;
         }
     }
 
@@ -247,6 +348,35 @@ impl Qurir {
             MenuAction::Prompt(text) => self.open_command_line(text),
             MenuAction::Browse(what) => self.browse(what, cx),
             MenuAction::ConfirmDelete(id) => self.confirm_delete(id, at),
+            MenuAction::ConfirmDeleteEnv(name) => self.confirm_delete_env(name, at),
+            MenuAction::InitWorkspace(dir) => {
+                let name = dir.file_name().map_or("workspace".into(), |n| n.to_string_lossy().into_owned());
+                let result = Workspace::create(&dir, &name)
+                    .and_then(|_| self.open_workspace(&dir))
+                    .map(|_| Some(format!("Started a new workspace in {}", paths::display_short(&dir, &self.path_style))));
+                self.report(result);
+            }
+            MenuAction::CollapseAllFolders(collapse) => {
+                if collapse {
+                    for r in &self.workspace.requests {
+                        let mut acc = String::new();
+                        for part in r.folder().split('/').filter(|p| !p.is_empty()) {
+                            if !acc.is_empty() {
+                                acc.push('/');
+                            }
+                            acc.push_str(part);
+                            self.collapsed.insert(acc.clone());
+                        }
+                    }
+                } else {
+                    self.collapsed.clear();
+                }
+            }
+            MenuAction::ShowSample(index) => {
+                self.show_sample(index);
+                self.pane = Pane::Response;
+                self.response_tab = ResponseTab::Body;
+            }
             MenuAction::Close => {}
             MenuAction::PickNoEnvironment => {
                 self.select_environment(None);
