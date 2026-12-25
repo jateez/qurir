@@ -1,28 +1,8 @@
-# Branching model:
-# - Development happens on feature/* (or fix/*) branches; PRs into release/main run CI.
-# - `release` and `release/**` are staging/release-candidate branches (run CI + RC builds).
-# - `main` stays clean and stable (final releases).
+# Manual CI (workflow_dispatch) so routine branch pushes never consume
+# monthly GitHub Actions quota.
 name: CI
 
 on:
-  push:
-    branches: [main, release, "release/**"]
-    paths:
-      - Cargo.toml
-      - Cargo.lock
-      - rustfmt.toml
-      - "crates/**"
-      - "installer/**"
-      - .github/workflows/ci.yml
-  pull_request:
-    branches: [main, release, "release/**"]
-    paths:
-      - Cargo.toml
-      - Cargo.lock
-      - rustfmt.toml
-      - "crates/**"
-      - "installer/**"
-      - .github/workflows/ci.yml
   workflow_dispatch:
 
 # Read-only token: CI never writes to the repository.

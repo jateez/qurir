@@ -1,8 +1,7 @@
 # Release & Pre-release CD:
 #
-# - Push to `release` or `release/**`: runs tests, builds the Windows exe, and
-#   publishes/updates a pre-release (`v<version>-rc`) for testing before merging
-#   into `main`.
+# - Manual run (`workflow_dispatch`): builds the Windows exe + installer and
+#   publishes/updates a pre-release (`v<version>-rc`).
 # - Push a version tag `v*.*.*` (on the clean, stable `main` branch): verifies
 #   the tag matches `Cargo.toml`, tests, builds, publishes the final GitHub
 #   Release with SHA-256 checksum, and downloads the exe back to verify it.
@@ -10,14 +9,7 @@ name: Release
 
 on:
   push:
-    branches: [release, "release/**"]
     tags: ["v*.*.*"]
-    paths:
-      - Cargo.toml
-      - Cargo.lock
-      - "crates/**"
-      - "installer/**"
-      - .github/workflows/release.yml
   workflow_dispatch:
 
 permissions:
