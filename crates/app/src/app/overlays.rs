@@ -87,9 +87,9 @@ impl Qurir {
 
     pub(super) fn render_overlay(&self, window_size: gpui::Size<gpui::Pixels>, cx: &mut Context<Self>) -> Option<Div> {
         let panel = match self.overlay.as_ref()? {
-            Overlay::Shortcuts => self.render_help(f32::from(window_size.height), cx),
+            Overlay::Shortcuts => self.render_help(window_size, cx),
             Overlay::QuickLook(at) => self.render_quick_look(*at, window_size, cx),
-            Overlay::Cookies => self.render_cookies(cx),
+            Overlay::Cookies => self.render_cookies(window_size, cx),
         };
         let centred = !matches!(self.overlay, Some(Overlay::QuickLook(_)));
         Some(
@@ -133,7 +133,9 @@ impl Qurir {
 
     /// `:help` and Ctrl-/: every shortcut and every command, scrolling when
     /// the window is short.
-    fn render_help(&self, window_height: f32, cx: &mut Context<Self>) -> Div {
+    fn render_help(&self, window_size: gpui::Size<gpui::Pixels>, cx: &mut Context<Self>) -> Div {
+        let window_height = f32::from(window_size.height);
+        let width = (f32::from(window_size.width) - 32.).clamp(320., 720.);
         let t = &self.theme;
         let key_row = |keys: String, what: String| {
             div()
@@ -171,7 +173,7 @@ impl Qurir {
             "Vim keys are off; turn them on in settings (Ctrl-,). Esc closes"
         };
         let close = self.icon_button(Icon::X, "Close  Esc", cx, |this, _, _, _| this.overlay = None);
-        self.panel_with("Help", Icon::Keyboard, 720., Some(close))
+        self.panel_with("Help", Icon::Keyboard, width, Some(close))
             .child(
                 div()
                     .id("help")
@@ -251,8 +253,10 @@ impl Qurir {
         self.clients.get(&key).map(|c| c.list_cookies()).unwrap_or_default()
     }
 
-    fn render_cookies(&self, cx: &mut Context<Self>) -> Div {
+    fn render_cookies(&self, window_size: gpui::Size<gpui::Pixels>, cx: &mut Context<Self>) -> Div {
         let t = &self.theme;
+        let width = (f32::from(window_size.width) - 32.).clamp(320., 760.);
+        let max_h = (f32::from(window_size.height) - 140.).clamp(140., 420.);
         let cookies = self.current_cookies();
         let env = self.environment.clone().unwrap_or_else(|| "no environment".into());
         let rows: Vec<Div> = cookies
@@ -293,11 +297,11 @@ impl Qurir {
             })
             .collect();
         let empty = rows.is_empty();
-        self.panel(format!("Cookies  ·  {env}"), Icon::Cookie, 760.)
+        self.panel(format!("Cookies  ·  {env}"), Icon::Cookie, width)
             .child(
                 div()
                     .id("cookies")
-                    .max_h(px(420.))
+                    .max_h(px(max_h))
                     .overflow_y_scroll()
                     .py(px(6.))
                     .when(empty, |d| {

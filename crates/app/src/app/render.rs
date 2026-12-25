@@ -823,8 +823,9 @@ impl Qurir {
 
     /// While typing after `:`: what fits, above the command line, each
     /// command with what it does. The first is what Tab takes.
-    fn render_command_hints(&self) -> Div {
+    fn render_command_hints(&self, viewport_w: f32) -> Div {
         let t = &self.theme;
+        let width = (viewport_w - 16.).clamp(280., 560.);
         let rows = self.command_hints.iter().enumerate().map(|(i, item)| {
             let what = super::commands::COMMANDS.iter().find(|(name, _)| name == item).map(|(_, what)| *what);
             div()
@@ -841,7 +842,7 @@ impl Qurir {
             .absolute()
             .bottom(px(28.))
             .left(px(8.))
-            .w(px(560.))
+            .w(px(width))
             .py(px(4.))
             .flex()
             .flex_col()
@@ -888,7 +889,7 @@ impl Qurir {
             .child(div().pl(px(8.)).text_color(rgb(t.muted)).child(format!("{}/{}", selected + 1, menu.items.len())))
     }
 
-    pub(super) fn render_status(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_status(&self, viewport_w: f32, cx: &mut Context<Self>) -> Div {
         let t = &self.theme;
         let bar = div().h(px(26.)).px(px(10.)).flex().items_center().gap(px(12.)).bg(rgb(t.panel)).border_t_1().border_color(rgb(t.border));
 
@@ -904,7 +905,7 @@ impl Qurir {
             let bar = bar.gap(px(0.)).child(line);
             return match command.menu() {
                 Some(menu) => div().flex().flex_col().child(self.render_command_menu(menu)).child(bar),
-                None if !self.command_hints.is_empty() => div().relative().child(self.render_command_hints()).child(bar),
+                None if !self.command_hints.is_empty() => div().relative().child(self.render_command_hints(viewport_w)).child(bar),
                 None => bar,
             };
         }
@@ -997,9 +998,14 @@ impl Qurir {
             )
     }
 
-    pub(super) fn render_picker(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn render_picker(&self, window_size: gpui::Size<gpui::Pixels>, cx: &mut Context<Self>) -> Option<Div> {
         let picker = self.picker.as_ref()?;
         let t = &self.theme;
+        let win_w = f32::from(window_size.width);
+        let win_h = f32::from(window_size.height);
+        let width = (win_w - 32.).clamp(300., 620.);
+        let top_pad = (win_h * 0.10).clamp(16., 64.);
+        let max_list_h = (win_h - top_pad - 96.).max(140.);
         let first = picker.first_visible();
         let rows = picker.visible().enumerate().map(|(n, (item, selected, hits))| {
             let row = first + n;
@@ -1055,11 +1061,11 @@ impl Qurir {
             }
         };
         Some(
-            super::menus::backdrop(cx, close).flex().justify_center().pt(px(70.)).child(
+            super::menus::backdrop(cx, close).flex().justify_center().pt(px(top_pad)).child(
                 div()
                     .on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()))
                     .h_auto()
-                    .w(px(620.))
+                    .w(px(width))
                     .bg(rgb(t.surface))
                     .border_1()
                     .border_color(rgb(t.strong_border))
@@ -1087,8 +1093,16 @@ impl Qurir {
                             .child(div().flex_1())
                             .child(div().text_color(rgb(t.muted)).child(picker.match_count().to_string())),
                     )
-                    .when(empty, |d| d.child(div().px(px(12.)).py(px(8.)).text_color(rgb(t.muted)).child("No matching results")))
-                    .children(rows),
+                    .child(
+                        div()
+                            .id("picker-rows")
+                            .flex()
+                            .flex_col()
+                            .max_h(px(max_list_h))
+                            .overflow_y_scroll()
+                            .when(empty, |d| d.child(div().px(px(12.)).py(px(8.)).text_color(rgb(t.muted)).child("No matching results")))
+                            .children(rows),
+                    ),
             ),
         )
     }
@@ -1246,12 +1260,12 @@ impl Render for Qurir {
                         },
                     )),
             )
-            .child(self.render_status(cx))
-            .children(self.render_settings(height, cx))
-            .children(self.render_env_editor(cx))
+            .child(self.render_status(width, cx))
+            .children(self.render_settings(window.viewport_size(), cx))
+            .children(self.render_env_editor(window.viewport_size(), cx))
             .children(self.render_variable_tip(window.viewport_size()))
             .children(self.render_overlay(window.viewport_size(), cx))
-            .children(self.render_picker(cx))
+            .children(self.render_picker(window.viewport_size(), cx))
             .children(self.render_menu(window.viewport_size(), cx))
     }
 }

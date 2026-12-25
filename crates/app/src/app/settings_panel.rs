@@ -80,7 +80,9 @@ impl Qurir {
 
     /// The rows scroll when the window is too short for all of them, and the
     /// selected row is kept in view.
-    pub(super) fn render_settings(&self, window_height: f32, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn render_settings(&self, window_size: gpui::Size<gpui::Pixels>, cx: &mut Context<Self>) -> Option<Div> {
+        let window_height = f32::from(window_size.height);
+        let width = (f32::from(window_size.width) - 32.).clamp(320., 600.);
         let selected = self.settings_row?;
         let t = &self.theme;
         let s = &self.settings;
@@ -150,7 +152,7 @@ impl Qurir {
         };
         let close = self.icon_button(Icon::X, "Close  Esc", cx, |this, _, _, _| this.settings_row = None);
         let panel = self
-            .panel_with("Settings", Icon::Settings, 600., Some(close))
+            .panel_with("Settings", Icon::Settings, width, Some(close))
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()))
             .child(
                 div()

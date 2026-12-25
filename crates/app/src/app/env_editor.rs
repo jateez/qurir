@@ -210,15 +210,18 @@ impl Qurir {
         }
     }
 
-    pub(super) fn render_env_editor(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn render_env_editor(&self, window_size: gpui::Size<gpui::Pixels>, cx: &mut Context<Self>) -> Option<Div> {
         let editor = self.env_editor.as_ref()?;
         let t = &self.theme;
         let size = self.settings.ui_font_size;
         let dirty = editor.is_dirty();
         let lines = ENV_EDITOR_LINES as f32;
+        let width = (f32::from(window_size.width) - 32.).clamp(320., ENV_EDITOR_WIDTH);
+        let editor_h = (f32::from(window_size.height) - 180.).clamp(120., self.line_height() * lines + 12.);
+        let top_pad = (f32::from(window_size.height) * 0.08).clamp(16., 60.);
         let panel = div()
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()))
-            .w(px(ENV_EDITOR_WIDTH))
+            .w(px(width))
             .bg(rgb(t.surface))
             .border_1()
             .border_color(rgb(t.strong_border))
@@ -243,11 +246,7 @@ impl Qurir {
                     .child(div().w(px(6.)))
                     .child(self.icon_button(Icon::X, "Close  Esc", cx, |this, _, _, _| this.try_close_env_editor())),
             )
-            .child(div().h(px(self.line_height() * lines + 12.)).flex().flex_col().bg(rgb(t.bg)).child(self.render_text_area(
-                Pane::Env,
-                &editor.text,
-                cx,
-            )))
+            .child(div().h(px(editor_h)).flex().flex_col().bg(rgb(t.bg)).child(self.render_text_area(Pane::Env, &editor.text, cx)))
             .child(
                 div()
                     .flex()
@@ -263,7 +262,7 @@ impl Qurir {
                         this.report(result.map(Some));
                     })),
             );
-        Some(menus::backdrop(cx, |this, _| this.try_close_env_editor()).flex().justify_center().pt(px(60.)).child(panel))
+        Some(menus::backdrop(cx, |this, _| this.try_close_env_editor()).flex().justify_center().pt(px(top_pad)).child(panel))
     }
 }
 

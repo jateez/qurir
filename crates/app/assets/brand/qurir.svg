@@ -1,23 +1,34 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <!-- qurir: a lowercase q whose tail turns into a send arrow. -->
+  <!-- Qurir: Vercel-clean architectural obsidian squircle with a geometric white 'q' flowing into an electric-blue send vector. -->
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#3B5BFD"/>
-      <stop offset="1" stop-color="#00C2D1"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#16161A"/>
+      <stop offset="1" stop-color="#09090B"/>
     </linearGradient>
-    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
-      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3F3F46"/>
+      <stop offset="1" stop-color="#1F1F24"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#38BDF8"/>
+      <stop offset="1" stop-color="#2563EB"/>
     </linearGradient>
   </defs>
-  <rect x="8" y="8" width="240" height="240" rx="60" fill="url(#bg)"/>
-  <rect x="8" y="8" width="240" height="240" rx="60" fill="url(#shine)"/>
-  <g fill="none" stroke="#FFFFFF" stroke-width="26" stroke-linecap="round" stroke-linejoin="round">
-    <!-- the bowl -->
-    <circle cx="102" cy="95" r="40"/>
-    <!-- the stem, bending right into the arrow -->
-    <path d="M142 55 V157 a24 24 0 0 0 24 24 H186"/>
-    <!-- the arrow head -->
-    <path d="M174 161 L194 181 L174 201"/>
+
+  <!-- Architectural dark tile -->
+  <rect x="10" y="10" width="236" height="236" rx="56" fill="url(#bg)"/>
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="none" stroke="url(#rim)" stroke-width="4"/>
+
+  <!-- Subtle diagonal geometric highlight line -->
+  <path d="M52 204 L204 52" stroke="#FFFFFF" stroke-opacity="0.04" stroke-width="2"/>
+
+  <!-- Geometric 'q' ring + vertical stem -->
+  <g fill="none" stroke="#FAFAFA" stroke-width="22" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="104" cy="102" r="38"/>
+    <path d="M142 64 V156 a24 24 0 0 0 24 24 H184"/>
   </g>
+
+  <!-- Crisp electric-blue send chevron + active endpoint dot -->
+  <path d="M168 156 L196 180 L168 204" fill="none" stroke="url(#accent)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="104" cy="102" r="11" fill="url(#accent)"/>
 </svg>
