@@ -1,6 +1,7 @@
 //! Drawing the window. Only reads state; keys and commands change it.
 
 use super::*;
+use gpui::FontWeight;
 
 /// A request being dragged in the sidebar; also draws the label under the mouse.
 #[derive(Clone)]
@@ -627,12 +628,17 @@ impl Qurir {
         let pill = div()
             .flex_shrink_0()
             .px(px(7.))
+            .py(px(1.))
             .rounded(px(4.))
+            .border_1()
+            .border_color(rgb(t.strong_border))
             .bg(rgb(color))
             .text_color(rgb(t.bg))
+            .font_weight(FontWeight::SEMIBOLD)
             .text_size(px(size - 2.))
+            .shadow(t.hard_shadow(2.))
             .child(status.label.clone());
-        let (font, fg, bg, border) = (self.ui_font.clone(), t.fg, t.surface, t.border);
+        let (font, fg, bg, border) = (self.ui_font.clone(), t.fg, t.surface, t.strong_border);
         let timing = status.timing.map(|(total, waiting)| {
             let tip: SharedString = if waiting.is_zero() {
                 format!("Total {} ms", total.as_millis()).into()
@@ -841,9 +847,9 @@ impl Qurir {
             .flex_col()
             .bg(rgb(t.surface))
             .border_1()
-            .border_color(rgb(t.border))
+            .border_color(rgb(t.strong_border))
             .rounded(px(6.))
-            .shadow_lg()
+            .shadow(t.hard_shadow(4.))
             .children(rows)
     }
 
@@ -1040,6 +1046,7 @@ impl Qurir {
                 .child(div().flex_1().min_w(px(0.)).truncate().text_color(rgb(t.muted)).child(item.detail.clone()))
         });
         let rows: Vec<Div> = rows.collect();
+        let empty = rows.is_empty();
         let close = |this: &mut Self, window: &mut Window| {
             let previewing = this.picker.as_ref().is_some_and(|p| p.kind == PickerKind::Theme);
             this.picker = None;
@@ -1055,9 +1062,9 @@ impl Qurir {
                     .w(px(620.))
                     .bg(rgb(t.surface))
                     .border_1()
-                    .border_color(rgb(t.accent))
+                    .border_color(rgb(t.strong_border))
                     .rounded(px(6.))
-                    .shadow_lg()
+                    .shadow(t.hard_shadow(4.))
                     .py(px(6.))
                     .flex()
                     .flex_col()
@@ -1069,12 +1076,18 @@ impl Qurir {
                             .mb(px(4.))
                             .border_b_1()
                             .border_color(rgb(t.border))
-                            .child(div().text_color(rgb(t.accent)).child(format!("{}  ", picker.kind.title())))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(t.accent))
+                                    .child(format!("{}  ", picker.kind.title())),
+                            )
                             .child(div().text_color(rgb(t.fg)).child(format!("› {}", picker.query)))
                             .child(div().w(px(2.)).h(px(16.)).bg(rgb(t.cursor)))
                             .child(div().flex_1())
                             .child(div().text_color(rgb(t.muted)).child(picker.match_count().to_string())),
                     )
+                    .when(empty, |d| d.child(div().px(px(12.)).py(px(8.)).text_color(rgb(t.muted)).child("No matching results")))
                     .children(rows),
             ),
         )

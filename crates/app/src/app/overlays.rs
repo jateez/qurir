@@ -107,19 +107,28 @@ impl Qurir {
     /// button on the right), then whatever the caller adds.
     pub(super) fn panel_with(&self, title: impl Into<SharedString>, icon: Icon, width: f32, right: Option<Stateful<Div>>) -> Div {
         let t = &self.theme;
-        div().w(px(width)).flex().flex_col().bg(rgb(t.surface)).border_1().border_color(rgb(t.border)).rounded(px(6.)).shadow_lg().child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(12.))
-                .py(px(6.))
-                .border_b_1()
-                .border_color(rgb(t.border))
-                .child(icon.draw(self.settings.ui_font_size, t.accent))
-                .child(div().flex_1().child(title.into()))
-                .children(right),
-        )
+        div()
+            .w(px(width))
+            .flex()
+            .flex_col()
+            .bg(rgb(t.surface))
+            .border_1()
+            .border_color(rgb(t.strong_border))
+            .rounded(px(6.))
+            .shadow(t.hard_shadow(4.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .py(px(6.))
+                    .border_b_1()
+                    .border_color(rgb(t.border))
+                    .child(icon.draw(self.settings.ui_font_size, t.accent))
+                    .child(div().flex_1().child(title.into()))
+                    .children(right),
+            )
     }
 
     /// `:help` and Ctrl-/: every shortcut and every command, scrolling when

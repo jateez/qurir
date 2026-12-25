@@ -77,6 +77,10 @@ pub struct Theme {
     pub panel: u32,
     pub surface: u32,
     pub border: u32,
+    /// High-contrast border for interactive controls, buttons, and floating panels.
+    pub strong_border: u32,
+    /// Solid zero-blur offset shadow colour for Vercel-clean neobrutalist elevation.
+    pub shadow: u32,
     pub selection: u32,
     pub fg: u32,
     pub muted: u32,
@@ -106,11 +110,11 @@ pub struct Syntax {
 
 impl Theme {
     pub fn from_palette(p: &Palette) -> Self {
-        // Subtle structural border distinct from text selection, so panes and
-        // tables look crisp instead of glowing in selection highlight colours.
-        let mix = match p.appearance {
-            Appearance::Dark => 0.24,
-            Appearance::Light => 0.28,
+        // Subtle structural border for inner panes, plus a crisp high-contrast
+        // border & solid zero-blur shadow for interactive controls and popups.
+        let (mix, strong_border, shadow) = match p.appearance {
+            Appearance::Dark => (0.26, blend(p.bg, p.muted, 0.56), blend(p.bg, p.muted, 0.30)),
+            Appearance::Light => (0.28, blend(p.bg, p.fg, 0.86), blend(p.bg, p.fg, 0.90)),
         };
         Self {
             name: p.name.clone(),
@@ -119,6 +123,8 @@ impl Theme {
             panel: p.panel,
             surface: p.surface,
             border: blend(p.bg, p.muted, mix),
+            strong_border,
+            shadow,
             selection: p.selection,
             fg: p.fg,
             muted: p.muted,
@@ -141,6 +147,17 @@ impl Theme {
                 variable: p.cyan,
             },
         }
+    }
+
+    /// Crisp zero-blur hard offset shadow for primary buttons, popups, and modals.
+    pub fn hard_shadow(&self, offset: f32) -> Vec<gpui::BoxShadow> {
+        vec![gpui::BoxShadow {
+            color: gpui::Hsla::from(gpui::rgb(self.shadow)),
+            offset: gpui::point(gpui::px(offset), gpui::px(offset)),
+            blur_radius: gpui::px(0.),
+            spread_radius: gpui::px(0.),
+            inset: false,
+        }]
     }
 
     pub fn method_color(&self, method: &str) -> u32 {
@@ -225,6 +242,8 @@ use Appearance::{Dark, Light};
 #[rustfmt::skip]
 pub const BUILT_IN: &[BuiltIn] = &[
     //       name                     look   bg        panel     surface   selection   fg        muted       red       orange    yellow    green     cyan      blue      purple      accent
+    palette("Geist Dark",            Dark,  [0x0a0a0a, 0x111111, 0x18181b, 0x27272a], [0xfafafa, 0x8e8e98], [0xff5555, 0xf97316, 0xf5a623, 0x22c55e, 0x38bdf8, 0x3291ff, 0xc084fc], 0xfafafa),
+    palette("Geist Light",           Light, [0xffffff, 0xfafafa, 0xf4f4f5, 0xe4e4e7], [0x0a0a0a, 0x52525b], [0xdc2626, 0xea580c, 0xb45309, 0x059669, 0x0891b2, 0x0070f3, 0x7c3aed], 0x0a0a0a),
     palette("Gruvbox Dark",          Dark,  [0x282828, 0x1d2021, 0x3c3836, 0x504945], [0xebdbb2, 0x928374], [0xfb4934, 0xfe8019, 0xfabd2f, 0xb8bb26, 0x8ec07c, 0x83a598, 0xd3869b], 0xfabd2f),
     palette("Gruvbox Light",         Light, [0xfbf1c7, 0xf2e5bc, 0xebdbb2, 0xd5c4a1], [0x3c3836, 0x928374], [0x9d0006, 0xaf3a03, 0xb57614, 0x79740e, 0x427b58, 0x076678, 0x8f3f71], 0xaf3a03),
     palette("Gruvbox Material Dark", Dark,  [0x282828, 0x1d2021, 0x32302f, 0x45403d], [0xd4be98, 0x928374], [0xea6962, 0xe78a4e, 0xd8a657, 0xa9b665, 0x89b482, 0x7daea3, 0xd3869b], 0xa9b665),
@@ -247,9 +266,9 @@ pub const BUILT_IN: &[BuiltIn] = &[
     palette("Solarized Light",       Light, [0xfdf6e3, 0xeee8d5, 0xeee8d5, 0xdcd6c3], [0x586e75, 0x93a1a1], [0xdc322f, 0xcb4b16, 0xb58900, 0x859900, 0x2aa198, 0x268bd2, 0x6c71c4], 0x268bd2),
 ];
 
-/// Defaults match your Zed setup: Gruvbox Dark / Gruvbox Light.
-pub const DEFAULT_DARK: &str = "Gruvbox Dark";
-pub const DEFAULT_LIGHT: &str = "Gruvbox Light";
+/// Defaults use Vercel-clean Geist Dark / Geist Light; Gruvbox and other classic palettes remain built in.
+pub const DEFAULT_DARK: &str = "Geist Dark";
+pub const DEFAULT_LIGHT: &str = "Geist Light";
 
 /// All themes: built-in, then valid user TOML files from `dir`.
 /// Broken user files are skipped with a message instead of failing startup.

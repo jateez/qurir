@@ -4,7 +4,7 @@
 //! never disagree.
 
 use super::*;
-use gpui::{ElementId, Stateful};
+use gpui::{ElementId, FontWeight, Stateful};
 
 /// What a button looks like.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,6 +46,13 @@ impl Render for Tip {
             .border_1()
             .border_color(rgb(self.border))
             .text_color(rgb(self.fg))
+            .shadow(vec![gpui::BoxShadow {
+                color: gpui::Hsla::from(rgb(self.border)),
+                offset: gpui::point(px(2.), px(2.)),
+                blur_radius: px(0.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
             .child(self.text.clone())
     }
 }
@@ -70,10 +77,22 @@ impl Qurir {
                 }),
             );
         match style {
-            Style::Primary => base.bg(rgb(t.accent)).text_color(rgb(t.bg)).hover(|d| d.opacity(0.85)),
-            Style::Plain => {
-                base.border_1().border_color(rgb(t.border)).text_color(rgb(t.fg)).hover(|d| d.bg(rgb(t.surface)).border_color(rgb(t.muted)))
-            }
+            Style::Primary => base
+                .border_1()
+                .border_color(rgb(t.strong_border))
+                .bg(rgb(t.accent))
+                .text_color(rgb(t.bg))
+                .font_weight(FontWeight::SEMIBOLD)
+                .shadow(t.hard_shadow(2.))
+                .hover(|d| d.opacity(0.88)),
+            Style::Plain => base
+                .border_1()
+                .border_color(rgb(t.strong_border))
+                .bg(rgb(t.bg))
+                .text_color(rgb(t.fg))
+                .font_weight(FontWeight::MEDIUM)
+                .shadow(t.hard_shadow(2.))
+                .hover(|d| d.bg(rgb(t.surface))),
             Style::Flat => base.text_color(rgb(t.muted)).hover(|d| d.bg(rgb(t.surface)).text_color(rgb(t.fg))),
         }
     }
@@ -120,7 +139,7 @@ impl Qurir {
     ) -> Stateful<Div> {
         let tip: SharedString = tip.into();
         let t = &self.theme;
-        let (font, fg, bg, border) = (self.ui_font.clone(), t.fg, t.surface, t.border);
+        let (font, fg, bg, border) = (self.ui_font.clone(), t.fg, t.surface, t.strong_border);
         let size = self.settings.ui_font_size + 2.;
         self.clickable(Style::Flat, cx, on_click)
             .px(px(5.))
@@ -163,6 +182,10 @@ impl Qurir {
                     let at = gpui::point(event.position.x, event.position.y + px(14.));
                     this.open_workspace_menu(at);
                 })
+                .border_1()
+                .border_color(rgb(t.border))
+                .bg(rgb(t.bg))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(t.fg))
                 .child(Icon::Folder.draw(size, t.accent))
                 .child(workspace)
@@ -173,9 +196,13 @@ impl Qurir {
                     let at = gpui::point(event.position.x, event.position.y + px(14.));
                     this.open_env_menu(at);
                 })
+                .border_1()
+                .border_color(rgb(env_color.unwrap_or(t.border)))
+                .bg(rgb(t.bg))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(env_color.unwrap_or(t.syntax.variable)))
                 // Tinted with its colour (about 15% over the bar).
-                .when_some(env_color, |d, c| d.bg(gpui::rgba((c << 8) | 0x26)))
+                .when_some(env_color, |d, c| d.bg(gpui::rgba((c << 8) | 0x22)))
                 .child(Icon::Layers.draw(size, env_color.unwrap_or(t.syntax.variable)))
                 .child(env)
                 .child(Icon::ChevronDown.draw(size - 2., t.muted)),
@@ -250,9 +277,10 @@ impl Qurir {
                     this.open_method_menu(at);
                 })
                 .h(px(bar_h))
-                .min_w(px(84.))
+                .min_w(px(86.))
                 .justify_between()
-                .bg(gpui::rgba((method_color << 8) | 0x1E))
+                .font_weight(FontWeight::SEMIBOLD)
+                .bg(gpui::rgba((method_color << 8) | 0x20))
                 .text_color(rgb(method_color))
                 .child(method.clone())
                 .child(Icon::ChevronDown.draw(size - 2., t.muted)),
@@ -266,10 +294,11 @@ impl Qurir {
                     .h(px(bar_h))
                     .flex()
                     .items_center()
-                    .rounded(px(4.))
+                    .rounded(px(5.))
                     .border_1()
-                    .border_color(rgb(if url_focused { t.accent } else { t.border }))
+                    .border_color(rgb(if url_focused { t.accent } else { t.strong_border }))
                     .bg(rgb(t.bg))
+                    .when(url_focused, |d| d.shadow(t.hard_shadow(2.)))
                     .child(div().size_full().child(self.render_text_area(Pane::Url, &self.url, cx)))
                     .when(empty, |d| {
                         d.child(

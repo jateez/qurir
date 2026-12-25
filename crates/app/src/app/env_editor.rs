@@ -221,9 +221,9 @@ impl Qurir {
             .w(px(ENV_EDITOR_WIDTH))
             .bg(rgb(t.surface))
             .border_1()
-            .border_color(rgb(t.accent))
+            .border_color(rgb(t.strong_border))
             .rounded(px(6.))
-            .shadow_lg()
+            .shadow(t.hard_shadow(4.))
             .flex()
             .flex_col()
             .child(
