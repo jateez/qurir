@@ -4,180 +4,132 @@
 
 [![CI](https://github.com/jateez/qurir/actions/workflows/ci.yml/badge.svg)](https://github.com/jateez/qurir/actions/workflows/ci.yml)
 
-A small, offline API client. Native Windows app written in Rust with
-[GPUI](https://gpui.rs). Use it with the mouse like any app, or turn on vim keys
-and never leave the keyboard.
+Qurir is a fast, offline-first API client for Windows built with Rust and [GPUI](https://gpui.rs). It gives you a clean, focused workspace without logins, cloud sync, or heavy browser chrome. Everything you create is stored as readable YAML files in a normal folder you can version with Git.
 
-No accounts, no cloud, no telemetry. Your requests are plain YAML files in a
-folder you can keep in git.
+You can drive the whole app with the mouse, or turn on Vim mode and stay on the keyboard from start to finish.
 
-## What it does
+## Why Qurir
 
-- **Requests:** method, URL, headers, params, and bodies (JSON, text, XML, HTML,
-  form, multipart with `name=@path` file uploads). Responses are pretty-printed
-  and coloured. Large and binary responses are written to disk.
-- **Workspaces:** a folder of requests in the OpenCollection format, so the
-  same folder opens in Bruno or Vector.
-- **Postman, both ways:** import collections (with their saved examples) and
-  environments; export a workspace as a Postman v2.1 collection plus one file
-  per environment (:export, or the sidebar's **+**). Secret values are never
-  exported.
-- **Environments and variables:** `{{baseUrl}}`, plus `{{$uuid}}`,
-  `{{$timestamp}}` and `{{$randomInt}}`. Secrets live in the Windows credential
-  store, never in the workspace, and are masked on screen and in logs.
-- **Chains:** run requests in order. Each step can **capture** values from the
-  response (a token, an ID) into variables for the next step, and cookies carry
-  across, so a login flow is one command.
-- **Samples:** save a request and its response for reference.
-- **History:** every send is kept, without auth headers or cookies.
-- **curl:** copy any request as curl. Paste a curl command into the URL bar to
-  fill the request, or make a new request from one. If the paste includes the
-  response (`curl -i` or `curl -v` output), it shows and is kept as a sample.
-- **Scripts:** optional [Rhai](https://rhai.rs) scripts before a request and
-  after the response. Off until you `:trust` the workspace.
-- **WSL-friendly:** paths like `/home/you/...`, `/mnt/c/...` and `wsl:~/...`
-  work anywhere a path is asked for. The distro and home are settings.
+Most API clients either feel sluggish, push you into a cloud account, or bury simple requests under cluttered panels. Qurir tries to stay out of your way:
 
-## Mouse and keys
+- **Plain files, no lock-in.** Requests live in the OpenCollection YAML format, so the same folder also works in Bruno or Vector.
+- **No accounts, no telemetry.** Secrets are stored in the Windows Credential Manager (never written to your repository) and masked in the UI and history.
+- **Built for Windows + WSL workflows.** If your code and collections live inside WSL (`\\wsl.localhost\...`), Qurir handles `/home/...`, `/mnt/c/...`, and `wsl:~/...` paths automatically, keeps SQLite history on your local Windows disk, and defaults **Copy as curl** to POSIX/bash syntax.
+- **Calm, high-contrast UI.** Ships with **Geist Dark** and **Geist Light** as defaults (plus 20 classic themes including Gruvbox, Everforest, Tokyo Night, Catppuccin, Nord, and Kanagawa) with crisp borders and zero visual noise.
 
-Open a folder, import, export and save a response through the usual Windows
-dialogs (a folder that isn't a workspace yet becomes one). Everything has a button or a menu: the method dropdown, Send and Save, the
-environment and workspace switchers, **+** for new requests and imports,
-right-click on a request (rename, duplicate, copy as curl, delete) or in any
-text (cut, copy, paste, select all), and folders that fold. Editing works like
-any editor: type, Shift+arrows to select, Ctrl-C/X/V/Z/Y, double-click a word.
+## Install
 
-| Key | Does |
+Download the latest build from [GitHub Releases](https://github.com/jateez/qurir/releases):
+
+- **Installer (recommended):** run `qurir-<version>-windows-x64-setup.exe`. It installs per-user into `%LOCALAPPDATA%\Programs\Qurir` (no admin prompt required), adds a Start Menu shortcut so Windows Search finds it right away, and registers cleanly in Windows Installed Apps.
+- **Portable:** download `qurir-<version>-windows-x64.exe` and run it directly from any folder.
+
+## Features
+
+- **Full HTTP workflow:** method dropdown, URL bar, query params, headers, auth (`inherit`, `none`, `basic`, `bearer`, `apikey`), and bodies (JSON, XML, HTML, plain text, form URL-encoded, and multipart with `field=@path` file uploads).
+- **Per-tab isolation:** send multiple requests across tabs at the same time—switching tabs mid-flight never mixes up responses or history, and background tabs show a subtle dot while running.
+- **Inspect what was actually sent:** responses include pretty-printed and raw views, `Headers`, a `Sent` tab showing the resolved URL, masked headers, and payload, plus a one-click **Save to a file…** button for binary or large spilled bodies.
+- **Environments & variables:** use `{{baseUrl}}`, `{{$uuid}}`, `{{$timestamp}}`, and `{{$randomInt}}`. Hover any `{{variable}}` to preview its resolved value, or open Quick Look from the top bar. Color-coded environments draw an accent line under the top bar so you never accidentally hit production.
+- **Nested folders & safe workspace opening:** organize requests into collapsible nested folders with drag-and-drop. Opening a parent directory containing multiple workspaces discovers and lists them without creating extra files inside the parent folder.
+- **Postman import & export:** import Postman collections (including folders, auth, scripts, query params, and saved examples) without clobbering existing requests—importing a second collection creates its own subfolder. Export back to Postman v2.1 anytime; secret values are never exported.
+- **Request chains:** run multi-step flows in order, capturing values (like auth tokens or IDs) from one response into the next while carrying cookies across steps.
+- **curl in both directions:** copy any request as POSIX or PowerShell `curl`, or paste a `curl` command directly into the URL bar. Pasting `curl -i` / `curl -v` output automatically saves the included response as a sample.
+- **Optional Rhai scripts:** run pre-request and post-response [Rhai](https://rhai.rs) scripts, disabled by default until you explicitly `:trust` a workspace.
+- **Fast local history & samples:** every send is recorded in a local SQLite database under `%LOCALAPPDATA%\qurir\history\` (with auth headers and cookies stripped), and saved samples are accessible from the response bar.
+
+## Using Qurir
+
+### Mouse & Standard Shortcuts
+
+Every action is reachable through buttons, dropdowns, and right-click context menus—including the method picker, Body type selector, Send/Cancel, Samples dropdown, folder menus, and clickable status bar controls.
+
+| Shortcut | Action |
 |---|---|
-| `Ctrl-Enter` | Send |
-| `Ctrl-S` | Save |
-| `Ctrl-P` | Find a request (fuzzy: name, folder, method, URL) |
-| `Ctrl-Shift-P` | Every command, by name |
+| `Ctrl-Enter` | Send request |
+| `Ctrl-S` | Save current request |
+| `Ctrl-P` | Fuzzy-find a request (by name, folder, method, or URL) |
+| `Ctrl-Shift-P` | Open the command palette |
 | `Ctrl-E` / `Ctrl-O` | Switch environment / workspace |
-| `Ctrl-,` | Settings |
-| `Ctrl-B` | Show or hide the sidebar |
-| `Ctrl-Space` | Suggestions: variables, header names, words |
+| `Ctrl-T` / `Ctrl-W` | New tab / close tab (`Ctrl-Shift-T` reopens closed tabs) |
+| `Ctrl-B` | Toggle the sidebar |
+| `Ctrl-Space` | Autocomplete variables, header names, and words |
+| `Ctrl-,` | Open settings |
+| `Ctrl-/` | Show all shortcuts and commands |
 
-### Vim keys
+### Vim Mode
 
-Turn them on in settings (`Ctrl-,`, Vim keys) or with `:vim on`. Then: the usual vim modes, motions, text objects (`ciw`, `vi{`, `dit`, `yap`, ...),
-`.` repeat, macros, the jump list, `/` search and `:s`. Yanks go to the
-Windows clipboard. `=` formats JSON or HTML in place.
+Enable Vim keys in Settings (`Ctrl-,`) or with `:vim on`. Standard modes, motions, text objects (`ciw`, `vi{`, `dit`, `yap`), `.` repeat, macros, jump list, `/` search, `:s` substitute, and `=` in-place JSON/HTML formatting all work out of the box, with yanks synced to the Windows clipboard.
 
-| Key | Does |
+| Shortcut | Action |
 |---|---|
-| `Ctrl-Enter` | Send |
-| `Ctrl-s` | Save |
-| `Ctrl-h/j/k/l` | Move between panes |
+| `Ctrl-h/j/k/l` | Move focus between panes |
 | `Tab` / `Shift-Tab` | Next / previous tab |
-| `␣ff` | Find a request (fuzzy: name, folder, method, URL) |
-| `␣fa` | Find a request in every recent workspace |
-| `␣fw` | Switch workspace |
-| `␣fc` | Run a chain |
-| `␣fe` `␣fv` `␣fh` `␣fs` `␣ft` | Environment, variables, history, samples, theme |
-| `␣,` | Settings |
-| `␣e` | Show or hide the sidebar |
-| `␣yc` / `␣yr` | Copy as curl / copy the response |
-| `Ctrl-n` / `Ctrl-p` | Complete words, variables and header names |
+| `Space ff` | Find a request in the current workspace |
+| `Space fa` | Search requests across all recent workspaces |
+| `Space fw` / `Space fc` | Switch workspace / run a chain |
+| `Space fe` `fv` `fh` `fs` `ft` | Environment, variables, history, samples, theme |
+| `Space ,` / `Space e` | Settings / toggle sidebar |
+| `Space yc` / `Space yr` | Copy as curl / copy response body |
+| `Ctrl-n` / `Ctrl-p` | Autocomplete |
 
-`␣` is the space bar in normal mode. `Ctrl-Shift-P` and the mouse work here too.
+### Command Line
 
-### Commands
+Press `:` to open the command bar (with `Tab` completion):
 
-`:` opens the command line. Tab completes commands, names and paths.
+`:open` `:new` `:write` `:send` `:cancel` `:chain` `:env` `:let` `:unlet` `:body` `:method` `:curl` (`posix` / `ps` / `paste` / `new`) `:raw` `:import` `:export` `:rename` `:duplicate` `:delete` `:sample` `:saveas` `:edit` `:theme` `:mode` `:font` `:fontsize` `:wrap` `:vim` `:settings` `:reload` `:trust` `:untrust` `:wsl` `:log` `:help` `:quit`
 
-`:open` `:new` `:write` `:send` `:cancel` `:chain` `:env` `:let` `:unlet`
-`:body` `:method` `:curl` (`paste`, `new`) `:import` `:export` `:rename`
-`:duplicate` `:delete` `:sample` `:saveas` `:edit` `:theme` `:mode` `:font`
-`:fontsize` `:wrap` `:vim` `:settings` `:reload` `:trust` `:untrust` `:wsl`
-`:log` `:help` `:quit`
+## Configuration & Data Paths
 
-## Settings
+- **Settings:** `%APPDATA%\qurir\settings.toml` (also editable through `Ctrl-,` for themes, light/dark mode, fonts, timeouts, TLS verification, curl shell, WSL distro, and WSL home).
+- **Session state:** `%APPDATA%\qurir\session.toml` (restores window size, tabs, and active environment).
+- **Logs & local history:** `%LOCALAPPDATA%\qurir\qurir.log` (`:log` opens it) and `%LOCALAPPDATA%\qurir\history\`.
 
-Everything is in `%APPDATA%\qurir\settings.toml`. The settings screen (`␣,`)
-covers the options people change often: theme and light/dark mode, font, vim
-keys, line numbers, wrapping, the yank flash, cursor blink, suggestions, request timeout,
-redirects, certificate checks and the WSL distro.
+## Building from Source
 
-The app remembers the window size, open request, environment and pane between
-runs (`session.toml`, next to the settings). Errors are logged to
-`%LOCALAPPDATA%\qurir\qurir.log` (`:log` opens it).
-
-## Building
-
-The source lives in WSL; the app is built for Windows.
-
-**Windows** (needs Rust with the MSVC toolchain and the Visual Studio Build
-Tools):
+You can edit the code inside WSL and compile natively for Windows with Rust (MSVC toolchain + Visual Studio Build Tools):
 
 ```powershell
-$env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\qurir-build\target"   # build on the Windows disk: faster
-cargo build --release -p qurir --manifest-path \\wsl.localhost\Ubuntu\home\<you>\...\Cargo.toml
-cargo test -p qurir --manifest-path ...\Cargo.toml
-cargo test --release -p qurir --manifest-path ...\Cargo.toml frame_cost -- --ignored --nocapture   # redraw timing
+# Keep build artifacts on the local Windows disk for much faster compiles
+$env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\qurir-build\target"
+cargo build --release --locked -p qurir
+cargo test --workspace --locked
 ```
 
-The app is then at `%LOCALAPPDATA%\qurir-build\target\release\qurir.exe`.
-Releases on GitHub have it ready-built.
+To run the full test suite (including headless GPUI window tests and leak detection) directly in WSL/Linux (requires `pkg-config`, `clang`, `libxkbcommon-x11-dev`, `libx11-xcb-dev`, `libzstd-dev`, `libfontconfig1-dev`, `libwayland-dev`, `libvulkan-dev`):
 
-**WSL** (needs GPUI's system packages: `pkg-config clang libxkbcommon-x11-dev
-libx11-xcb-dev libzstd-dev libfontconfig1-dev libwayland-dev libvulkan-dev`):
-
-```sh
-cargo test --workspace     # every test, the window tests included
-cargo clippy --workspace --all-targets
-cargo fmt --all
-cargo run -p qurir-vim --release --example perf_probe
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
 ```
 
-## Commits, CI and releases
+## Branching & CI/CD
 
-GitHub Actions (`.github/workflows`):
+| Branch / Tag | Purpose | GitHub Actions |
+|---|---|---|
+| `feature/*` | Day-to-day development | Pull requests into `release` run `CI` (format, clippy `-D warnings`, Linux + Windows tests, LeakSanitizer) |
+| `release` / `release/**` | Release candidate verification | Runs `CI` + builds and updates a `v<version>-rc` GitHub pre-release (portable `.exe` + Inno Setup `-setup.exe` + `.sha256`) |
+| `main` + `v*.*.*` tag | Stable releases | Verifies tag matches `Cargo.toml`, runs tests, publishes the final GitHub Release, and downloads the artifacts back to verify checksums and PE headers |
 
-- **CI**, on every push to `main` and every pull request: formatting, clippy with
-  zero warnings and every test on Linux and on Windows (the window tests drive
-  the real app headlessly), and a LeakSanitizer run over the core and vim tests. The Windows job attaches
-  the built `qurir.exe` to the run.
-- **Release**, on a version tag. Bump `version` in `Cargo.toml`, commit, then:
+## Project Structure
 
-  ```sh
-  git tag v0.2.0 && git push origin v0.2.0
-  ```
-
-  The app is tested, built from that commit and published as a GitHub release
-  with its SHA-256 checksum. A tag that doesn't match `Cargo.toml` is refused.
-
-Dependabot proposes minor and patch updates monthly; major versions are
-upgraded by hand. Actions are pinned to
-exact commits.
-
-## Layout
-
-| Crate | What it is |
+| Path | Role |
 |---|---|
-| `crates/core` (`qurir-core`) | The engine, no UI: workspaces, variables, HTTP, scripts, chains, history, curl and Postman. |
-| `crates/vim` (`qurir-vim`) | The vim editor, no UI: buffer, modes, motions, undo, completion. |
-| `crates/app` (`qurir`) | The GPUI window. Draws the state and passes keys to the other two. |
-
-The engine and editor are tested without a window. The app's tests drive the
-real window headlessly against a local test server, then check that nothing
-it created outlives it.
+| `crates/core` (`qurir-core`) | UI-free engine: workspaces, variables, HTTP client, Rhai scripts, chains, SQLite history, curl, and Postman import/export |
+| `crates/vim` (`qurir-vim`) | UI-free text buffer, Vim modal engine, undo tree, and autocomplete |
+| `crates/app` (`qurir`) | Native GPUI interface, keyboard/mouse handling, themes, and headless window tests |
+| `installer/qurir.iss` | Per-user Inno Setup 6 script for the Windows installer |
 
 ## Security
 
-- Scripts don't run until you `:trust` a workspace.
-- Request names can't write outside the workspace folder.
-- `gx` only opens `http` and `https` links.
-- TLS certificates are checked unless you turn it off.
-- `unsafe` code is forbidden in all three crates.
+- Workspace scripts never execute unless you explicitly run `:trust`.
+- Request paths are validated so files cannot be written outside the workspace root.
+- `gx` only opens `http://` and `https://` URLs.
+- TLS certificate validation is enabled by default.
+- `unsafe` code is forbidden across all three crates.
 
-## Credits
+## Credits & License
 
-Icons are from [Lucide](https://lucide.dev) (ISC, with some icons under MIT from
-Feather); the licence is in `crates/app/assets/icons/LICENSE`. The app icon is
-`crates/app/assets/brand/qurir.svg`; after changing it, run
-`cargo run -p qurir --example make_icon` to redraw the PNGs and `qurir.ico`.
+Icons come from [Lucide](https://lucide.dev) (ISC, with Feather MIT icons); see `crates/app/assets/icons/LICENSE`. App icon source lives at `crates/app/assets/brand/qurir.svg` (regenerate PNG/ICO assets via `cargo run -p qurir --example make_icon`).
 
-## License
-
-MIT, see [LICENSE](LICENSE).
+Licensed under the [MIT License](LICENSE).
