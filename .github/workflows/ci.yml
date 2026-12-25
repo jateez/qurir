@@ -7,8 +7,22 @@ name: CI
 on:
   push:
     branches: [main, release, "release/**"]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - rustfmt.toml
+      - "crates/**"
+      - "installer/**"
+      - .github/workflows/ci.yml
   pull_request:
     branches: [main, release, "release/**"]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - rustfmt.toml
+      - "crates/**"
+      - "installer/**"
+      - .github/workflows/ci.yml
   workflow_dispatch:
 
 # Read-only token: CI never writes to the repository.
