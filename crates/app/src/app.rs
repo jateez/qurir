@@ -229,6 +229,10 @@ pub struct Qurir {
     path_style: PathStyle,
 
     workspace: Arc<Workspace>,
+    /// Incremented on every workspace load so an in-flight startup load never clobbers a newer one.
+    workspace_gen: u64,
+    /// True while the initial workspace is still loading off the UI thread.
+    startup_loading: bool,
     trusted: bool,
     /// The workspace has Rhai scripts (cached; checked on open).
     has_scripts: bool,
@@ -361,14 +365,17 @@ impl Qurir {
             cx.notify();
         });
 
+        let installed_fonts = cx.text_system().all_font_names();
         let mut this = Self {
             focus: cx.focus_handle(),
-            ui_font: pick_font(cx, &settings.ui_font),
-            editor_font: pick_font(cx, &settings.editor_font),
+            ui_font: pick_from_list(&installed_fonts, &settings.ui_font, crate::settings::UI_FALLBACK_FONTS),
+            editor_font: pick_from_list(&installed_fonts, &settings.editor_font, FALLBACK_FONTS),
             theme: Theme::from_palette(&palettes[0]),
             palettes,
             path_style,
             workspace: Arc::new(scratch_workspace()),
+            workspace_gen: 0,
+            startup_loading: false,
             trusted: false,
             has_scripts: false,
             secrets: env::Secrets::new("scratch"),
@@ -446,27 +453,63 @@ impl Qurir {
         this.configure_editors();
 
         let start = open.or_else(|| this.settings.recent_workspaces.first().cloned());
-        if let Some(root) = start {
-            if Workspace::is_workspace(&root) {
-                if let Err(e) = this.open_workspace(&root) {
-                    this.error(format!("{e:#}"));
-                }
-            } else {
-                let children = Workspace::discover_children(&root);
-                if let Some(first) = children.first().cloned() {
-                    for child in children.iter().rev() {
-                        this.settings.remember_workspace(child.clone());
-                    }
-                    let _ = this.open_workspace(&first);
-                } else if let Err(e) = this.open_workspace(&root) {
-                    this.error(format!("{e:#}"));
-                }
+        if cfg!(test) {
+            if let Some(root) = start {
+                this.open_start_workspace(root);
             }
-        }
-        this.restore(session);
-        if this.current.is_none() {
-            // A clean scratch request, so it doesn't start out "unsaved".
+            this.restore(session);
+            if this.current.is_none() {
+                this.open_request(None);
+            }
+        } else if let Some(root) = start {
+            // Restore layout immediately so the sidebar/panes never jump, then load workspace
+            // files (which may live over WSL 9P) and SQLite history off the UI thread so cold
+            // launch feels instant.
+            this.restore_layout(&session);
             this.open_request(None);
+            this.startup_loading = true;
+            let expected_gen = this.workspace_gen;
+            this.info(format!(
+                "Opening {}…",
+                root.file_name().map_or_else(|| root.display().to_string(), |n| n.to_string_lossy().into_owned())
+            ));
+            let bg = cx.background_executor().clone();
+            let job = bg.spawn(async move { load_start_workspace(root) });
+            cx.spawn(async move |this, cx| {
+                let loaded = job.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.startup_loading = false;
+                    // If the user opened another workspace before startup finished, don't clobber it.
+                    if this.workspace_gen != expected_gen {
+                        cx.notify();
+                        return;
+                    }
+                    let preserved_scratch = this.is_dirty().then(|| this.current_text());
+                    match loaded {
+                        Ok(loaded) => {
+                            for child in loaded.discovered_children.into_iter().rev() {
+                                this.settings.remember_workspace(child);
+                            }
+                            this.apply_loaded_workspace(loaded.workspace, loaded.history_path, loaded.history);
+                            this.restore_workspace_session(session);
+                            if let Some(scratch) = preserved_scratch {
+                                this.open_blank();
+                                this.show_request_text(&scratch);
+                            } else if this.current.is_none() {
+                                this.open_request(None);
+                            }
+                        }
+                        Err(e) => this.error(format!("{e:#}")),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        } else {
+            this.restore(session);
+            if this.current.is_none() {
+                this.open_request(None);
+            }
         }
         let this_view = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -575,23 +618,50 @@ impl Qurir {
         self.active_tab_id().and_then(|id| self.in_flight.get(&id).map(|f| f.started))
     }
 
-    fn open_workspace(&mut self, root: &Path) -> Result<()> {
-        let workspace = Workspace::load(root).with_context(|| format!("can't open {}", root.display()))?;
-        if self.settings.wsl_home.is_none() {
-            if let Some(inferred) = paths::infer_wsl_home(root, &self.settings.wsl_distro) {
-                self.settings.wsl_home = Some(inferred);
-                self.path_style = PathStyle::native(&self.settings.wsl_distro, self.settings.wsl_home.as_deref());
+    fn open_start_workspace(&mut self, root: PathBuf) {
+        if Workspace::is_workspace(&root) {
+            if let Err(e) = self.open_workspace(&root) {
+                self.error(format!("{e:#}"));
+            }
+        } else {
+            let children = Workspace::discover_children(&root);
+            if let Some(first) = children.first().cloned() {
+                for child in children.iter().rev() {
+                    self.settings.remember_workspace(child.clone());
+                }
+                let _ = self.open_workspace(&first);
+            } else if let Err(e) = self.open_workspace(&root) {
+                self.error(format!("{e:#}"));
             }
         }
-        self.secrets = env::Secrets::new(&workspace.name());
-        self.history_path = history_dir().map(|d| History::path_for_workspace(&d, &workspace.root));
-        self.history = self.history_path.as_deref().and_then(|path| match History::open(path) {
+    }
+
+    fn open_workspace(&mut self, root: &Path) -> Result<()> {
+        let workspace = Workspace::load(root).with_context(|| format!("can't open {}", root.display()))?;
+        let history_path = history_dir().map(|d| History::path_for_workspace(&d, &workspace.root));
+        let history = history_path.as_deref().and_then(|path| match History::open(path) {
             Ok(h) => Some(h),
             Err(e) => {
                 log::warn!("history unavailable at {}: {e:#}", path.display());
                 None
             }
         });
+        self.apply_loaded_workspace(workspace, history_path, history);
+        Ok(())
+    }
+
+    fn apply_loaded_workspace(&mut self, workspace: Workspace, history_path: Option<PathBuf>, history: Option<History>) {
+        self.workspace_gen = self.workspace_gen.wrapping_add(1);
+        let root = workspace.root.clone();
+        if self.settings.wsl_home.is_none() {
+            if let Some(inferred) = paths::infer_wsl_home(&root, &self.settings.wsl_distro) {
+                self.settings.wsl_home = Some(inferred);
+                self.path_style = PathStyle::native(&self.settings.wsl_distro, self.settings.wsl_home.as_deref());
+            }
+        }
+        self.secrets = env::Secrets::new(&workspace.name());
+        self.history_path = history_path;
+        self.history = history;
         self.trusted = self.settings.is_trusted(&workspace.root);
         self.has_scripts = has_rhai_scripts(&workspace);
         self.workspace = Arc::new(workspace);
@@ -611,7 +681,7 @@ impl Qurir {
         self.sidebar_follow_selection = true;
         self.select_environment(None);
 
-        self.settings.remember_workspace(root.to_path_buf());
+        self.settings.remember_workspace(root);
         self.save_settings();
 
         let first = self.workspace.requests.first().map(|r| r.id.clone());
@@ -621,7 +691,6 @@ impl Qurir {
         } else {
             self.info(format!("Opened {}", self.workspace.name()));
         }
-        Ok(())
     }
 
     fn save_settings(&mut self) {
@@ -806,9 +875,8 @@ impl Qurir {
 
     // ============================================================ environments
 
-    /// Pick up where the last session left off. Anything that no longer
-    /// exists (a deleted request, another workspace) is skipped.
-    fn restore(&mut self, session: Session) {
+    /// Restore workspace-independent layout immediately so the UI never jumps.
+    fn restore_layout(&mut self, session: &Session) {
         if let Some(open) = session.sidebar_open {
             self.sidebar_open = open;
         }
@@ -829,7 +897,16 @@ impl Qurir {
             _ => Pane::Url,
         };
         self.move_pane(pane);
+    }
 
+    /// Pick up where the last session left off. Anything that no longer
+    /// exists (a deleted request, another workspace) is skipped.
+    fn restore(&mut self, session: Session) {
+        self.restore_layout(&session);
+        self.restore_workspace_session(session);
+    }
+
+    fn restore_workspace_session(&mut self, session: Session) {
         let same_workspace = !self.workspace.root.as_os_str().is_empty() && session.workspace.as_ref() == Some(&self.workspace.root);
         if !same_workspace {
             return;
@@ -858,6 +935,10 @@ impl Qurir {
 
     /// Remember where we are, for next time.
     fn save_session(&self, window: &Window) {
+        // Don't overwrite the saved workspace/tabs if the user closes before async startup loads.
+        if self.startup_loading {
+            return;
+        }
         self.save_cookies();
         let bounds = window.window_bounds();
         let size = bounds.get_bounds().size;
@@ -1164,15 +1245,55 @@ fn ago(unix_seconds: i64) -> String {
     }
 }
 
-/// The first installed font of `wanted` and the fallbacks.
+/// The first installed monospace font of `wanted` and the fallbacks.
 fn pick_font(cx: &App, wanted: &str) -> SharedString {
     let installed = cx.text_system().all_font_names();
+    pick_from_list(&installed, wanted, FALLBACK_FONTS)
+}
+
+/// The first installed UI sans-serif font of `wanted` and the UI fallbacks.
+fn pick_ui_font(cx: &App, wanted: &str) -> SharedString {
+    let installed = cx.text_system().all_font_names();
+    pick_from_list(&installed, wanted, crate::settings::UI_FALLBACK_FONTS)
+}
+
+fn pick_from_list(installed: &[String], wanted: &str, fallbacks: &[&str]) -> SharedString {
     std::iter::once(wanted)
-        .chain(FALLBACK_FONTS.iter().copied())
+        .chain(fallbacks.iter().copied())
         .find(|f| installed.iter().any(|n| n.eq_ignore_ascii_case(f)))
         .unwrap_or(wanted)
         .to_string()
         .into()
+}
+
+struct LoadedWorkspace {
+    workspace: Workspace,
+    history_path: Option<PathBuf>,
+    history: Option<History>,
+    discovered_children: Vec<PathBuf>,
+}
+
+fn load_start_workspace(root: PathBuf) -> Result<LoadedWorkspace> {
+    let (target, discovered_children) = if Workspace::is_workspace(&root) {
+        (root, Vec::new())
+    } else {
+        let children = Workspace::discover_children(&root);
+        if let Some(first) = children.first().cloned() {
+            (first, children)
+        } else {
+            (root, Vec::new())
+        }
+    };
+    let workspace = Workspace::load(&target).with_context(|| format!("can't open {}", target.display()))?;
+    let history_path = history_dir().map(|d| History::path_for_workspace(&d, &workspace.root));
+    let history = history_path.as_deref().and_then(|path| match History::open(path) {
+        Ok(h) => Some(h),
+        Err(e) => {
+            log::warn!("history unavailable at {}: {e:#}", path.display());
+            None
+        }
+    });
+    Ok(LoadedWorkspace { workspace, history_path, history, discovered_children })
 }
 
 mod chains;

@@ -102,10 +102,28 @@ impl Qurir {
         let exec = match result {
             Ok(exec) => exec,
             Err(e) => {
+                let message = format!("{e:#}");
+                let err_status = StatusInfo::new(0, "Error");
+                let body = format!("Request failed\n\n{message}");
                 if is_active {
-                    self.status_line = None;
+                    self.status_line = Some(err_status);
+                    self.response.editor.set_text(&body);
+                    self.response.language = Language::Plain;
+                    self.response_headers.editor.set_text("");
+                    self.response_raw = false;
+                    self.last = None;
+                } else if let Some(tab) = self.tabs.iter_mut().find(|t| t.tab_id == tab_id) {
+                    tab.view = Some(tabs::ResponseView {
+                        text: body,
+                        language: Language::Plain,
+                        headers: String::new(),
+                        sent_text: String::new(),
+                        raw: false,
+                        status: Some(err_status),
+                        last: None,
+                    });
                 }
-                return self.error(format!("{e:#}"));
+                return self.error(message);
             }
         };
         self.vars = vars;

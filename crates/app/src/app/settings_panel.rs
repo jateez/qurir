@@ -89,7 +89,16 @@ impl Qurir {
         let mut rows: Vec<Div> = Vec::new();
         for (i, row) in settings_view::rows(s).iter().enumerate() {
             if let Some(section) = row.section() {
-                rows.push(div().px(px(14.)).pt(px(if i == 0 { 4. } else { 12. })).pb(px(2.)).text_color(rgb(t.accent)).child(section));
+                rows.push(
+                    div()
+                        .px(px(16.))
+                        .pt(px(if i == 0 { 6. } else { 14. }))
+                        .pb(px(4.))
+                        .text_size(px(11.5))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(t.muted))
+                        .child(section.to_uppercase()),
+                );
             }
             let on = i == selected;
             let value_color = if row.is_risky(s) {
@@ -103,10 +112,10 @@ impl Qurir {
                 div()
                     .flex()
                     .items_center()
-                    .mx(px(6.))
-                    .px(px(8.))
-                    .py(px(2.))
-                    .rounded(px(4.))
+                    .mx(px(8.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|d| d.bg(rgb(t.panel)))
                     .when(on, |d| d.bg(rgb(t.selection)))
@@ -129,7 +138,15 @@ impl Qurir {
                             cx.notify();
                         }),
                     )
-                    .child(div().flex_1().min_w(px(0.)).truncate().text_color(rgb(if on { t.fg } else { t.muted })).child(row.label(s)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .when(on, |d| d.font_weight(gpui::FontWeight::MEDIUM))
+                            .text_color(rgb(if on { t.fg } else { t.muted }))
+                            .child(row.label(s)),
+                    )
                     // A fixed column with room for the arrows, so rows don't shift.
                     .child(
                         div()
@@ -139,9 +156,9 @@ impl Qurir {
                             .justify_end()
                             .gap(px(6.))
                             .text_color(rgb(value_color))
-                            .child(div().text_color(rgb(if on { t.muted } else { t.surface })).child("‹"))
+                            .child(div().text_color(rgb(t.muted)).when(!on, |d| d.opacity(0.)).child("‹"))
                             .child(div().min_w(px(0.)).truncate().child(row.value(s)))
-                            .child(div().text_color(rgb(if on { t.muted } else { t.surface })).child("›")),
+                            .child(div().text_color(rgb(t.muted)).when(!on, |d| d.opacity(0.)).child("›")),
                     ),
             );
         }
@@ -167,7 +184,13 @@ impl Qurir {
                     .children(rows),
             )
             .child(div().px(px(14.)).py(px(8.)).border_t_1().border_color(rgb(t.border)).text_color(rgb(t.muted)).child(footer));
-        Some(super::menus::backdrop(cx, |this, _| this.settings_row = None).flex().items_center().justify_center().child(panel))
+        Some(
+            super::menus::backdrop_scrim(cx, t.scrim(), |this, _| this.settings_row = None)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(panel),
+        )
     }
 }
 

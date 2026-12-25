@@ -92,15 +92,12 @@ impl Qurir {
             Overlay::Cookies => self.render_cookies(window_size, cx),
         };
         let centred = !matches!(self.overlay, Some(Overlay::QuickLook(_)));
-        Some(
+        let layer = if centred {
+            menus::backdrop_scrim(cx, self.theme.scrim(), |this, _| this.overlay = None).flex().items_center().justify_center()
+        } else {
             menus::backdrop(cx, |this, _| this.overlay = None)
-                .when(centred, |d| d.flex().items_center().justify_center())
-                .child(panel.on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()))),
-        )
-    }
-
-    fn panel(&self, title: impl Into<SharedString>, icon: Icon, width: f32) -> Div {
-        self.panel_with(title, icon, width, None)
+        };
+        Some(layer.child(panel.on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()))))
     }
 
     /// The popups' common frame: a title bar (icon, title, an optional
@@ -114,19 +111,19 @@ impl Qurir {
             .bg(rgb(t.surface))
             .border_1()
             .border_color(rgb(t.strong_border))
-            .rounded(px(6.))
-            .shadow(t.hard_shadow(4.))
+            .rounded(px(10.))
+            .shadow(t.elevated_shadow())
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .px(px(12.))
-                    .py(px(6.))
+                    .px(px(16.))
+                    .py(px(10.))
                     .border_b_1()
                     .border_color(rgb(t.border))
-                    .child(icon.draw(self.settings.ui_font_size, t.accent))
-                    .child(div().flex_1().child(title.into()))
+                    .child(icon.draw(self.settings.ui_font_size, t.focus_ring))
+                    .child(div().flex_1().font_weight(gpui::FontWeight::SEMIBOLD).child(title.into()))
                     .children(right),
             )
     }
@@ -140,9 +137,25 @@ impl Qurir {
         let key_row = |keys: String, what: String| {
             div()
                 .flex()
+                .items_center()
                 .gap(px(10.))
-                .child(div().w(px(130.)).flex_shrink_0().text_color(rgb(t.accent)).child(keys))
-                .child(div().min_w(px(0.)).text_color(rgb(t.fg)).child(what))
+                .py(px(1.))
+                .child(
+                    div().w(px(136.)).flex_shrink_0().flex().child(
+                        div()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(rgb(t.panel))
+                            .border_1()
+                            .border_color(rgb(t.border))
+                            .font_family(self.editor_font.clone())
+                            .text_size(px(11.5))
+                            .text_color(rgb(t.fg))
+                            .child(keys),
+                    ),
+                )
+                .child(div().min_w(px(0.)).text_color(rgb(t.muted)).child(what))
         };
         let group = |title: &str, rows: Vec<Div>| {
             div()
@@ -212,7 +225,10 @@ impl Qurir {
         let width = 460.;
         let x = (f32::from(at.x) - 200.).clamp(8., (f32::from(window_size.width) - width - 8.).max(8.));
         let y = f32::from(at.y).clamp(8., (f32::from(window_size.height) - 200.).max(8.));
-        self.panel(title, Icon::Eye, width)
+        let close = self.icon_button(Icon::X, "Close  Esc", cx, |this, _, _, _| this.overlay = None);
+        self.panel_with(title, Icon::Eye, width, Some(close))
+            .rounded(px(8.))
+            .shadow(t.popover_shadow())
             .absolute()
             .top(px(y))
             .left(px(x))
@@ -297,7 +313,8 @@ impl Qurir {
             })
             .collect();
         let empty = rows.is_empty();
-        self.panel(format!("Cookies  ·  {env}"), Icon::Cookie, width)
+        let close = self.icon_button(Icon::X, "Close  Esc", cx, |this, _, _, _| this.overlay = None);
+        self.panel_with(format!("Cookies  ·  {env}"), Icon::Cookie, width, Some(close))
             .child(
                 div()
                     .id("cookies")
@@ -361,15 +378,16 @@ impl Qurir {
                 .left(px(x))
                 .top(px(y))
                 .max_w(px(tip_w))
-                .px(px(8.))
-                .py(px(4.))
+                .px(px(10.))
+                .py(px(6.))
                 .flex()
+                .items_center()
                 .gap(px(8.))
                 .bg(rgb(t.surface))
                 .border_1()
-                .border_color(rgb(t.border))
-                .rounded(px(4.))
-                .shadow_md()
+                .border_color(rgb(t.strong_border))
+                .rounded(px(6.))
+                .shadow(t.popover_shadow())
                 .child(Icon::Variable.draw(self.settings.ui_font_size, t.syntax.variable))
                 .child(div().text_color(rgb(t.syntax.variable)).child(name.clone()))
                 .child(div().min_w(px(0.)).truncate().text_color(rgb(color)).font_family(self.editor_font.clone()).child(value)),

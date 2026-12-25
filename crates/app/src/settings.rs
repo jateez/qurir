@@ -93,7 +93,7 @@ impl Default for Settings {
             theme_mode: ThemeMode::System,
             dark_theme: DEFAULT_DARK.into(),
             light_theme: DEFAULT_LIGHT.into(),
-            ui_font: "Lilex Nerd Font Mono".into(),
+            ui_font: "Inter".into(),
             ui_font_size: 14.0,
             editor_font: "Lilex Nerd Font Mono".into(),
             editor_font_size: 15.0,
@@ -122,8 +122,11 @@ fn vim_for_older_files() -> bool {
     true
 }
 
-/// Fonts tried in order when the chosen one is not installed.
+/// Monospace fonts tried in order when the chosen editor font is not installed.
 pub const FALLBACK_FONTS: &[&str] = &["Lilex Nerd Font Mono", "Lilex", "Cascadia Mono", "Consolas"];
+
+/// Clean sans-serif fonts tried in order for UI chrome when the chosen UI font is not installed.
+pub const UI_FALLBACK_FONTS: &[&str] = &["Inter", "Geist", "Segoe UI", "SF Pro Text", "Ubuntu", "Noto Sans", "DejaVu Sans"];
 
 impl Settings {
     pub fn dir() -> Option<PathBuf> {

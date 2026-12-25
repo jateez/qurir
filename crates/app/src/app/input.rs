@@ -373,17 +373,22 @@ impl Qurir {
 
     /// Open the `:` line, optionally with text already in it.
     pub(super) fn open_command_line(&mut self, text: impl Into<String>) {
-        self.command = Some(CommandLine::new(text));
+        let initial = text.into();
+        self.command = Some(CommandLine::new(initial.clone()));
         self.command_history_index = None;
-        self.command_hints.clear();
+        if initial.is_empty() {
+            self.command_hints = super::commands::COMMANDS.iter().take(MAX_COMMAND_HINTS).map(|(name, _)| (*name).to_string()).collect();
+        } else {
+            self.command_hints.clear();
+        }
     }
 
-    /// Suggestions under the command line, worked out as you type. Paths
+    /// Suggestions above the command line, worked out as you type. Paths
     /// aren't listed (reading folders on each key could stall typing on a
     /// slow drive); Tab still completes them.
     fn refresh_command_hints(&mut self, cx: &App) {
         self.command_hints.clear();
-        let Some(command) = self.command.as_ref().filter(|c| !c.text().is_empty() && c.menu().is_none()) else { return };
+        let Some(command) = self.command.as_ref().filter(|c| c.menu().is_none()) else { return };
         if let crate::cmdline::Target::Arg { command: name, .. } = command.target() {
             if matches!(name, "open" | "import" | "saveas" | "export" | "wsl" | "font") {
                 return;
@@ -391,6 +396,55 @@ impl Qurir {
         }
         self.command_hints = command.suggestions(|target| self.complete_command(target, cx));
         self.command_hints.truncate(MAX_COMMAND_HINTS);
+    }
+
+    /// Click a suggested command or argument from the floating `:` picker.
+    pub(super) fn pick_command_hint(&mut self, item: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(command) = self.command.as_ref() else { return };
+        match command.target() {
+            crate::cmdline::Target::Command(_) => {
+                let needs_arg = matches!(
+                    item.as_str(),
+                    "auth"
+                        | "body"
+                        | "browse"
+                        | "chain"
+                        | "curl"
+                        | "delete"
+                        | "duplicate"
+                        | "env"
+                        | "envcolor"
+                        | "export"
+                        | "font"
+                        | "fontsize"
+                        | "import"
+                        | "let"
+                        | "method"
+                        | "mode"
+                        | "new"
+                        | "rename"
+                        | "sample"
+                        | "saveas"
+                        | "setvar"
+                        | "unlet"
+                        | "wsl"
+                );
+                if needs_arg {
+                    self.command = Some(CommandLine::new(format!("{item} ")));
+                    self.refresh_command_hints(cx);
+                } else {
+                    self.command = None;
+                    self.command_hints.clear();
+                    self.run_command(&item, window, cx);
+                }
+            }
+            crate::cmdline::Target::Arg { command: cmd_name, .. } => {
+                let full = format!("{cmd_name} {item}");
+                self.command = None;
+                self.command_hints.clear();
+                self.run_command(&full, window, cx);
+            }
+        }
     }
 
     pub(super) fn command_key(&mut self, key: KeyPress, window: &mut Window, cx: &mut Context<Self>) {

@@ -95,6 +95,7 @@ impl Qurir {
     pub(super) fn open_new_menu(&mut self, at: gpui::Point<gpui::Pixels>) {
         let items = vec![
             MenuItem::new("New request…", MenuAction::Prompt("new ".into())).icon(Icon::FilePlus),
+            MenuItem::new("New folder / request…", MenuAction::Prompt("new folder/".into())).icon(Icon::Folder),
             MenuItem::new("Import from Postman…", MenuAction::Browse(dialogs::Browse::Import)).icon(Icon::Import),
             MenuItem::new("Export to Postman…", MenuAction::Browse(dialogs::Browse::Export)).icon(Icon::Export),
         ];
@@ -404,7 +405,7 @@ impl Qurir {
     pub(super) fn render_menu(&self, window_size: gpui::Size<gpui::Pixels>, cx: &mut Context<Self>) -> Option<Div> {
         let menu = self.menu.as_ref()?;
         let t = &self.theme;
-        let row = self.settings.ui_font_size * 1.6;
+        let row = (self.settings.ui_font_size * 2.0).round().max(28.);
         let height = row * (menu.items.len() + usize::from(menu.title.is_some())) as f32 + 12.;
         // Keep it inside the window.
         let x = f32::from(menu.at.x).min(f32::from(window_size.width) - MENU_WIDTH - 8.).max(4.);
@@ -425,11 +426,11 @@ impl Qurir {
             div()
                 .flex()
                 .items_center()
-                .gap(px(12.))
+                .gap(px(8.))
                 .h(px(row))
                 .px(px(10.))
                 .mx(px(4.))
-                .rounded(px(4.))
+                .rounded(px(5.))
                 .cursor_pointer()
                 .when(on, |d| d.bg(rgb(t.selection)))
                 .text_color(rgb(color))
@@ -449,10 +450,9 @@ impl Qurir {
                         cx.notify();
                     }),
                 )
-                .gap(px(8.))
                 .child(div().w(px(icon_size)).flex_none().children(item.icon.map(|i| i.draw(icon_size, color))))
                 .child(div().flex_1().truncate().child(item.label.clone()))
-                .child(div().text_color(rgb(t.muted)).child(item.hint))
+                .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child(item.hint))
         });
 
         let panel = div()
@@ -460,20 +460,30 @@ impl Qurir {
             .left(px(x))
             .top(px(y))
             .w(px(MENU_WIDTH))
-            .py(px(6.))
+            .py(px(4.))
             .bg(rgb(t.surface))
             .border_1()
             .border_color(rgb(t.strong_border))
-            .rounded(px(6.))
-            .shadow(t.hard_shadow(4.))
+            .rounded(px(8.))
+            .shadow(t.popover_shadow())
             .flex()
             .flex_col()
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()))
-            .children(
-                menu.title
-                    .clone()
-                    .map(|title| div().h(px(row)).px(px(14.)).flex().items_center().text_color(rgb(t.muted)).truncate().child(title)),
-            )
+            .children(menu.title.clone().map(|title| {
+                div()
+                    .h(px(26.))
+                    .px(px(12.))
+                    .mb(px(4.))
+                    .border_b_1()
+                    .border_color(rgb(t.border))
+                    .flex()
+                    .items_center()
+                    .text_size(px(11.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(t.muted))
+                    .truncate()
+                    .child(title)
+            }))
             .children(rows);
         Some(backdrop(cx, |this, _| this.menu = None).child(panel))
     }
@@ -482,11 +492,21 @@ impl Qurir {
 /// A transparent layer over the whole window: a click on it (any button)
 /// runs `close` and goes no further.
 pub(super) fn backdrop(cx: &mut Context<Qurir>, close: impl Fn(&mut Qurir, &mut Window) + 'static) -> Div {
+    backdrop_with(cx, None, close)
+}
+
+/// A subtly dimmed scrim over the whole window for centered modal dialogs.
+pub(super) fn backdrop_scrim(cx: &mut Context<Qurir>, scrim: gpui::Rgba, close: impl Fn(&mut Qurir, &mut Window) + 'static) -> Div {
+    backdrop_with(cx, Some(scrim), close)
+}
+
+fn backdrop_with(cx: &mut Context<Qurir>, scrim: Option<gpui::Rgba>, close: impl Fn(&mut Qurir, &mut Window) + 'static) -> Div {
     let close = std::rc::Rc::new(close);
     let right = close.clone();
     div()
         .absolute()
         .inset_0()
+        .when_some(scrim, |d, color| d.bg(color))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _: &MouseDownEvent, window, cx| {

@@ -147,6 +147,8 @@ pub struct Look<'a> {
     pub vars: Option<&'a Vars>,
 }
 
+const GUTTER_PAD: f32 = 12.;
+
 impl TextPane {
     pub fn new(text: &str, language: Language) -> Self {
         Self::with(Editor::new(text), language, false)
@@ -174,6 +176,10 @@ impl TextPane {
             highlights: RefCell::default(),
             layout: Rc::default(),
         }
+    }
+
+    pub fn is_table(&self) -> bool {
+        self.table.is_some() && !self.single_line
     }
 
     fn wrapping(&self) -> bool {
@@ -335,12 +341,12 @@ impl TextPane {
                 (false, _) => line,
                 (true, 0) => line.child(self.line_number(n, gutter_chars, char_w, look)),
                 // A wrapped line's later rows have no number.
-                (true, _) => line.child(div().flex_shrink_0().w(px(gutter_chars as f32 * char_w + 8.))),
+                (true, _) => line.child(div().flex_shrink_0().w(px(gutter_chars as f32 * char_w + GUTTER_PAD))),
             };
             line.child(self.line_text(n, row, look))
         });
 
-        let text_left = if gutter { gutter_chars as f32 * char_w + 8. } else { 0. };
+        let text_left = if gutter { gutter_chars as f32 * char_w + GUTTER_PAD } else { 0. };
         let measure = self.measure(look, text_left);
 
         let mut area = div()
@@ -366,26 +372,32 @@ impl TextPane {
 
     fn line_number(&self, n: usize, width: usize, char_w: f32, look: &Look) -> Div {
         let cursor_line = self.editor.cursor().line;
-        let (label, color) = if n == cursor_line || !look.relative_numbers {
-            (n + 1, if n == cursor_line { look.theme.fg } else { look.theme.muted })
+        let active = n == cursor_line;
+        let (label, color) = if active || !look.relative_numbers {
+            (n + 1, if active { look.theme.fg } else { look.theme.muted })
         } else {
             (n.abs_diff(cursor_line), look.theme.muted)
         };
         div()
             .flex_shrink_0()
-            .w(px(width as f32 * char_w + 8.))
-            .pr(px(8.))
+            .w(px(width as f32 * char_w + GUTTER_PAD))
+            .pr(px(GUTTER_PAD))
             .flex()
             .justify_end()
             .text_color(rgb(color))
+            .when(!active, |d| d.opacity(0.45))
             .child(label.to_string())
     }
 
     /// Records where the text lands, for mouse clicks. Costs one cached
     /// font lookup per frame.
     fn measure(&self, look: &Look, text_left: f32) -> gpui::Canvas<()> {
+        self.measure_with_row_height(look, text_left, look.line_height)
+    }
+
+    fn measure_with_row_height(&self, look: &Look, text_left: f32, line_height: f32) -> gpui::Canvas<()> {
         let layout = self.layout.clone();
-        let (font, font_size, line_height) = (look.font.clone(), look.font_size, look.line_height);
+        let (font, font_size) = (look.font.clone(), look.font_size);
         canvas(
             move |bounds, window, _| {
                 let text = window.text_system();
@@ -527,7 +539,7 @@ impl TextPane {
     fn render_table(&self, look: &Look) -> Div {
         let Some(table) = self.table else { return div() };
         let theme = look.theme;
-        let lh = look.line_height;
+        let lh = (look.line_height + 8.).round().max(30.);
         let name_w = self.name_width();
         let value_w = (self.width - CHECK_W - REMOVE_W - name_w).max(40.);
         let (name_cap, value_cap) = (self.cell_chars(name_w), self.cell_chars(value_w));
@@ -537,13 +549,28 @@ impl TextPane {
 
         let header = div()
             .flex()
+            .items_center()
             .h(px(lh))
+            .bg(rgb(theme.panel))
+            .text_size(px(12.))
+            .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(rgb(theme.muted))
             .border_b_1()
-            .border_color(rgb(theme.border))
-            .child(div().w(px(CHECK_W)).flex_shrink_0())
-            .child(div().w(px(name_w)).flex_shrink_0().px(px(CELL_PAD)).child(table.name_title))
-            .child(div().flex_1().px(px(CELL_PAD)).child(table.value_title));
+            .border_color(rgb(theme.strong_border))
+            .child(div().w(px(CHECK_W)).h_full().flex_shrink_0())
+            .child(
+                div()
+                    .w(px(name_w))
+                    .h_full()
+                    .flex_shrink_0()
+                    .px(px(CELL_PAD))
+                    .flex()
+                    .items_center()
+                    .border_r_1()
+                    .border_color(rgb(theme.strong_border))
+                    .child(table.name_title),
+            )
+            .child(div().flex_1().h_full().px(px(CELL_PAD)).flex().items_center().child(table.value_title));
 
         let rows = self.table_rows().map(|n| {
             let cells = Cells::of(self.editor.buffer.line(n), table.separator);
@@ -565,47 +592,63 @@ impl TextPane {
                 draw_pieces(pieces, look)
             };
             let checkbox = if cells.disabled {
-                div().size(px(ui - 1.)).rounded(px(3.)).border_1().border_color(rgb(theme.muted))
+                div().size(px(15.)).rounded(px(4.)).border_1().border_color(rgb(theme.strong_border))
             } else {
                 div()
-                    .size(px(ui - 1.))
-                    .rounded(px(3.))
-                    .bg(rgb(theme.accent))
+                    .size(px(15.))
+                    .rounded(px(4.))
+                    .bg(rgb(theme.focus_ring))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(crate::icons::Icon::Check.draw(ui - 4., theme.bg))
+                    .child(crate::icons::Icon::Check.draw(11., theme.bg))
             };
             let row_group = SharedString::from(format!("kv-row-{n}"));
             div()
                 .group(row_group.clone())
                 .flex()
+                .items_center()
                 .h(px(lh))
                 .border_b_1()
-                .border_color(rgb(theme.border))
+                .border_color(rgb(theme.strong_border))
+                .hover(|d| d.bg(rgb(theme.panel)))
                 .when(cursor.line == n && look.focused, |d| d.bg(rgb(theme.surface)))
                 .child(
                     div()
                         .w(px(CHECK_W))
+                        .h_full()
                         .flex_shrink_0()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(!table.fixed_names, |d| d.cursor_pointer().hover(|s| s.bg(rgb(theme.surface))).child(checkbox)),
+                        .when(!table.fixed_names, |d| d.cursor_pointer().child(checkbox)),
                 )
                 .child(
                     div()
                         .w(px(name_w))
+                        .h_full()
                         .flex_shrink_0()
                         .px(px(CELL_PAD))
+                        .flex()
+                        .items_center()
                         .overflow_hidden()
                         .border_r_1()
-                        .border_color(rgb(theme.border))
+                        .border_color(rgb(theme.strong_border))
                         .when(table.fixed_names, |d| d.text_color(rgb(theme.muted)))
                         .child(cell(false, name_cap)),
                 )
-                .child(div().flex_1().min_w(px(0.)).px(px(CELL_PAD)).overflow_hidden().child(cell(true, value_cap)))
-                .child(div().w(px(REMOVE_W)).flex_shrink_0().flex().items_center().justify_center().opacity(0.).when(
+                .child(
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .min_w(px(0.))
+                        .px(px(CELL_PAD))
+                        .flex()
+                        .items_center()
+                        .overflow_hidden()
+                        .child(cell(true, value_cap)),
+                )
+                .child(div().w(px(REMOVE_W)).h_full().flex_shrink_0().flex().items_center().justify_center().opacity(0.).when(
                     !table.fixed_names,
                     |d| {
                         d.cursor_pointer()
@@ -639,9 +682,9 @@ impl TextPane {
             .overflow_hidden()
             .font_family(look.font.clone())
             .text_size(px(look.font_size))
-            .line_height(px(lh))
+            .line_height(px(look.line_height))
             .text_color(rgb(theme.fg))
-            .child(self.measure(look, 0.))
+            .child(self.measure_with_row_height(look, 0., lh))
             .child(header)
             .children(rows)
             .children(add)
@@ -762,7 +805,7 @@ impl TextPane {
         let shown = menu.selected().unwrap_or(0);
         let first = shown.saturating_sub(MENU_ROWS - 1);
         let col = anchor.col.saturating_sub(self.row_start(anchor_row));
-        let x = (gutter_chars + col) as f32 * char_w + if gutter_chars > 0 { 8. } else { 0. };
+        let x = (gutter_chars + col) as f32 * char_w + if gutter_chars > 0 { GUTTER_PAD } else { 0. };
 
         let rows = menu.items().iter().enumerate().skip(first).take(MENU_ROWS).map(|(i, item)| {
             let active = i == shown;
@@ -778,13 +821,13 @@ impl TextPane {
                 .absolute()
                 .top(px(row as f32 * look.line_height))
                 .left(px(x))
-                .min_w(px(160.))
-                .py(px(2.))
+                .min_w(px(180.))
+                .p(px(4.))
                 .bg(rgb(theme.surface))
                 .border_1()
-                .border_color(rgb(theme.border))
-                .rounded(px(4.))
-                .shadow_md()
+                .border_color(rgb(theme.strong_border))
+                .rounded(px(6.))
+                .shadow(theme.popover_shadow())
                 .children(rows),
         )
     }

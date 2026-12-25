@@ -336,17 +336,17 @@ impl Qurir {
                 .group(tab_group.clone())
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(7.))
                 .h_full()
-                .pl(px(10.))
-                .pr(px(4.))
-                .max_w(px(220.))
+                .pl(px(12.))
+                .pr(px(8.))
+                .max_w(px(210.))
                 .flex_shrink_0()
                 .border_r_1()
                 .border_color(rgb(t.border))
                 .relative()
-                // The active tab: the editor's background and an accent line on top.
-                .when(active, |d| d.bg(rgb(t.bg)).child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(rgb(t.accent))))
+                // Active tab blends into the request workspace with a calm top accent bar.
+                .when(active, |d| d.bg(rgb(t.bg)).child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(rgb(t.focus_ring))))
                 .when(!active, |d| d.hover(|d| d.bg(rgb(t.surface))))
                 .cursor_pointer()
                 .on_mouse_down(
@@ -365,27 +365,35 @@ impl Qurir {
                         cx.notify();
                     }),
                 )
-                .when(sending_tab, |d| d.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(rgb(t.accent))))
+                .when(sending_tab, |d| d.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(rgb(t.focus_ring))))
                 .child(
-                    div().flex_shrink_0().text_size(px(size - 2.5)).text_color(rgb(t.method_color(&method))).child(short_method(&method)),
+                    div()
+                        .flex_shrink_0()
+                        .font_family(self.editor_font.clone())
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_size(px(10.5))
+                        .text_color(rgb(t.method_color(&method)))
+                        .child(short_method(&method)),
                 )
                 .child(
                     div()
                         .min_w(px(0.))
                         .truncate()
+                        .when(active, |d| d.font_weight(gpui::FontWeight::MEDIUM))
                         .text_color(rgb(if active { t.fg } else { t.muted }))
                         .when(tab.id.is_none(), |d| d.italic())
                         .child(name),
                 )
-                // A dot for unsaved changes; on hover (or the active tab) a close button.
+                // Dirty dot swaps cleanly to a close `×` icon on hover so dirty tabs stay easy to close.
                 .child(
                     div()
-                        .size(px(size))
+                        .relative()
+                        .size(px(18.))
                         .flex_shrink_0()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(3.))
+                        .rounded(px(4.))
                         .hover(|d| d.bg(rgb(t.selection)))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -395,14 +403,20 @@ impl Qurir {
                                 cx.notify();
                             }),
                         )
-                        .child(if dirty {
-                            div().size(px(7.)).rounded_full().bg(rgb(t.warning)).into_any_element()
-                        } else {
+                        .when(dirty, |d| {
+                            let g = tab_group.clone();
+                            d.child(div().size(px(7.)).rounded_full().bg(rgb(t.warning)).group_hover(g, |s| s.opacity(0.)))
+                        })
+                        .child(
                             div()
-                                .when(!active, |d| d.opacity(0.).group_hover(tab_group, |s| s.opacity(1.)))
-                                .child(Icon::X.draw(size - 2., t.muted))
-                                .into_any_element()
-                        }),
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(dirty || !active, |d| d.opacity(0.).group_hover(tab_group, |s| s.opacity(1.)))
+                                .child(Icon::X.draw(size - 2.5, t.muted)),
+                        ),
                 )
         });
         div()
@@ -414,7 +428,7 @@ impl Qurir {
             .border_b_1()
             .border_color(rgb(t.border))
             .child(div().id("tab-strip").flex_shrink_1().min_w(px(0.)).h_full().flex().items_center().overflow_x_scroll().children(tabs))
-            .child(div().flex_shrink_0().px(px(4.)).child(self.icon_button(Icon::Plus, "New tab  Ctrl-T", cx, |this, _, _, _| {
+            .child(div().flex_shrink_0().px(px(6.)).child(self.icon_button(Icon::Plus, "New tab  Ctrl-T", cx, |this, _, _, _| {
                 this.open_in_tab(None);
                 this.move_pane(Pane::Url);
             })))
@@ -422,4 +436,4 @@ impl Qurir {
     }
 }
 
-pub(super) const TAB_STRIP_HEIGHT: f32 = 30.;
+pub(super) const TAB_STRIP_HEIGHT: f32 = 38.;

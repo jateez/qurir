@@ -120,6 +120,10 @@ impl Qurir {
         rows
     }
 
+    pub(super) fn sidebar_row_height(&self) -> f32 {
+        (self.settings.ui_font_size * 2.0).round().max(28.)
+    }
+
     pub(super) fn render_sidebar(&mut self, rows_fit: usize, cx: &mut Context<Self>) -> Div {
         let rows = self.sidebar_rows();
         let total_rows = rows.len();
@@ -138,7 +142,7 @@ impl Qurir {
 
         let t = &self.theme;
         let icon_size = self.settings.ui_font_size;
-        let row_h = (self.settings.ui_font_size * 1.6).round();
+        let row_h = self.sidebar_row_height();
         let focused = self.pane == Pane::Sidebar;
         let mut drawn: Vec<Stateful<Div>> = Vec::new();
         for row in rows.iter().skip(self.sidebar_top).take(rows_fit) {
@@ -147,10 +151,13 @@ impl Qurir {
                     let key = path.clone();
                     let into = path.clone();
                     let menu_folder = path.clone();
+                    let new_in_folder = path.clone();
                     let drop_bg = t.selection;
-                    let indent = 10. + *depth as f32 * 12.;
+                    let indent = 8. + *depth as f32 * 14.;
+                    let folder_group = SharedString::from(format!("folder-grp:{path}"));
                     div()
                         .id(SharedString::from(format!("folder:{path}")))
+                        .group(folder_group.clone())
                         .drag_over::<DraggedRequest>(move |s, _, _, _| s.bg(rgb(drop_bg)))
                         .on_drop(cx.listener(move |this, dragged: &DraggedRequest, _, cx| {
                             this.drop_request(&dragged.id, &into, None);
@@ -158,10 +165,13 @@ impl Qurir {
                             cx.notify();
                         }))
                         .h(px(row_h))
+                        .mx(px(6.))
+                        .rounded(px(6.))
                         .flex()
                         .gap(px(6.))
                         .pl(px(indent))
-                        .pr(px(10.))
+                        .pr(px(6.))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(t.muted))
                         .cursor_pointer()
                         .hover(|d| d.bg(rgb(t.surface)).text_color(rgb(t.fg)))
@@ -190,6 +200,27 @@ impl Qurir {
                         )
                         .child(Icon::Folder.draw(icon_size - 1., t.muted))
                         .child(div().flex_1().min_w(px(0.)).truncate().child(label.clone()))
+                        .child(
+                            div()
+                                .size(px(20.))
+                                .flex_shrink_0()
+                                .rounded(px(4.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .opacity(0.)
+                                .group_hover(folder_group, |s| s.opacity(1.))
+                                .hover(|d| d.bg(rgb(t.selection)))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.open_command_line(format!("new {new_in_folder}/"));
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(Icon::Plus.draw(icon_size - 2., t.muted)),
+                        )
                 }
                 &SidebarRow::Request { index: i, depth } => {
                     let r = &self.workspace.requests[i];
@@ -204,25 +235,28 @@ impl Qurir {
                         id: r.id.clone(),
                         label: format!("{} {}", short_method(method), r.name()).into(),
                         font: self.ui_font.clone(),
-                        colors: (t.fg, t.surface, t.accent),
+                        colors: (t.fg, t.surface, t.focus_ring),
                     };
-                    let accent = t.accent;
-                    let indent = 10. + depth as f32 * 12.;
+                    let drop_accent = t.focus_ring;
+                    let indent = 8. + depth as f32 * 14.;
                     div()
                         .id(SharedString::from(format!("request:{}", r.id)))
                         .on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
-                        .drag_over::<DraggedRequest>(move |s, _, _, _| s.border_t_2().border_color(rgb(accent)))
+                        .drag_over::<DraggedRequest>(move |s, _, _, _| s.border_t_2().border_color(rgb(drop_accent)))
                         .on_drop(cx.listener(move |this, dragged: &DraggedRequest, _, cx| {
                             this.drop_request(&dragged.id, &folder, Some(&before));
                             cx.stop_propagation();
                             cx.notify();
                         }))
+                        .relative()
                         .h(px(row_h))
+                        .mx(px(6.))
+                        .rounded(px(6.))
                         .flex()
                         .items_center()
                         .gap(px(8.))
                         .pl(px(indent))
-                        .pr(px(10.))
+                        .pr(px(8.))
                         .cursor_pointer()
                         .hover(|d| d.bg(rgb(t.surface)))
                         .on_mouse_down(
@@ -247,17 +281,22 @@ impl Qurir {
                             }),
                         )
                         .when(selected && focused, |d| d.bg(rgb(t.selection)))
-                        .when(selected && !focused, |d| d.bg(rgb(t.surface)))
+                        .when(open && !(selected && focused), |d| d.bg(rgb(t.surface)))
+                        .when(open, |d| {
+                            d.child(div().absolute().left(px(0.)).top(px(6.)).bottom(px(6.)).w(px(2.)).rounded_full().bg(rgb(t.focus_ring)))
+                        })
                         .child(
                             div()
-                                .w(px(44.))
+                                .w(px(40.))
                                 .flex_shrink_0()
                                 .flex()
                                 .justify_center()
-                                .px(px(3.))
-                                .rounded(px(3.))
-                                .bg(gpui::rgba((method_color << 8) | 0x1F))
-                                .text_size(px(icon_size - 2.5))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(gpui::rgba((method_color << 8) | 0x1A))
+                                .font_family(self.editor_font.clone())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(10.5))
                                 .text_color(rgb(method_color))
                                 .child(short_method(method)),
                         )
@@ -266,6 +305,7 @@ impl Qurir {
                                 .flex_1()
                                 .min_w(px(0.))
                                 .truncate()
+                                .when(open, |d| d.font_weight(FontWeight::MEDIUM))
                                 .text_color(rgb(if open { t.fg } else { t.muted }))
                                 .child(r.name().to_string()),
                         )
@@ -342,7 +382,7 @@ impl Qurir {
         });
 
         let empty = self.workspace.requests.is_empty();
-        let search_hint = if self.settings.vim { "Search  Space ff" } else { "Search  Ctrl-P" };
+        let search_key = if self.settings.vim { "Space ff" } else { "Ctrl-P" };
         div()
             .w(px(self.sidebar_width))
             .flex_shrink_0()
@@ -352,7 +392,7 @@ impl Qurir {
             .flex_col()
             .bg(rgb(t.panel))
             .border_r_1()
-            .border_color(rgb(if focused { t.accent } else { t.border }))
+            .border_color(rgb(t.border))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _, cx| {
@@ -379,23 +419,24 @@ impl Qurir {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap(px(4.))
-                    .px(px(6.))
+                    .gap(px(6.))
+                    .px(px(8.))
                     .border_b_1()
                     .border_color(rgb(t.border))
                     // Looks like a search box; opens the fuzzy finder.
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(0.))
+                            .h(px(26.))
                             .px(px(8.))
-                            .py(px(1.))
-                            .rounded(px(4.))
+                            .rounded(px(6.))
                             .border_1()
                             .border_color(rgb(t.border))
                             .bg(rgb(t.bg))
                             .text_color(rgb(t.muted))
                             .cursor_text()
-                            .hover(|d| d.border_color(rgb(t.muted)))
+                            .hover(|d| d.border_color(rgb(t.strong_border)))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _: &MouseDownEvent, _, cx| {
@@ -407,39 +448,54 @@ impl Qurir {
                             .flex()
                             .items_center()
                             .gap(px(6.))
-                            .child(Icon::Search.draw(icon_size - 1., t.muted))
-                            .child(search_hint),
+                            .child(Icon::Search.draw(icon_size - 1.5, t.muted))
+                            .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(12.5)).child("Filter…"))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_family(self.editor_font.clone())
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(t.muted))
+                                    .opacity(0.75)
+                                    .child(search_key),
+                            ),
                     )
-                    .child(self.icon_button(Icon::Plus, "New request, import, export", cx, |this, event, _, _| {
-                        let at = gpui::point(event.position.x, event.position.y + px(14.));
+                    .child(self.icon_button(Icon::Plus, "New request, folder, import, export", cx, |this, event, _, _| {
+                        let at = gpui::point(event.position.x, event.position.y + px(16.));
                         this.open_new_menu(at);
                     })),
             )
             .when(empty, |d| {
                 d.child(
                     div()
-                        .px(px(12.))
-                        .pt(px(8.))
+                        .m(px(10.))
+                        .p(px(12.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(rgb(t.border))
+                        .bg(rgb(t.bg))
                         .flex()
                         .flex_col()
-                        .gap(px(6.))
+                        .gap(px(8.))
                         .text_color(rgb(t.muted))
-                        .child("No requests yet.")
-                        .child(self.labeled(Icon::FolderOpen, "Open a folder…", toolbar::Style::Plain, cx, |this, _, _, cx| {
+                        .child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(t.fg)).child("No requests yet"))
+                        .child(self.labeled(Icon::FolderOpen, "Open folder…", toolbar::Style::Plain, cx, |this, _, _, cx| {
                             this.browse(dialogs::Browse::Workspace, cx)
                         }))
-                        .child(self.labeled(Icon::Import, "Import from Postman…", toolbar::Style::Plain, cx, |this, _, _, cx| {
+                        .child(self.labeled(Icon::Import, "Import Postman…", toolbar::Style::Plain, cx, |this, _, _, cx| {
                             this.browse(dialogs::Browse::Import, cx)
                         }))
-                        .child(div().pt(px(2.)).child("Or paste a curl command into the URL bar.")),
+                        .child(div().text_size(px(12.)).child("Or paste a cURL command into the URL bar.")),
                 )
             })
             .child(
                 div()
                     .id("sidebar-rows")
                     .flex_1()
+                    .py(px(6.))
                     .flex()
                     .flex_col()
+                    .gap(px(1.))
                     .overflow_hidden()
                     // Dropped below the last row: to the top level, last.
                     .on_drop(cx.listener(|this, dragged: &DraggedRequest, _, cx| {
@@ -453,12 +509,21 @@ impl Qurir {
     pub(super) fn render_text_area(&self, pane: Pane, text: &TextPane, cx: &mut Context<Self>) -> Div {
         let focused = self.pane == pane && self.picker.is_none() && self.command.is_none();
         let line_height = self.line_height();
+        let is_url = pane == Pane::Url;
+        let is_table = text.is_table();
+        let (pad_x, pad_y) = if is_url {
+            (10., 0.)
+        } else if is_table {
+            (0., 0.)
+        } else {
+            (8., 6.)
+        };
         div()
             .relative()
             .flex_1()
             .min_h(px(0.))
-            .px(px(8.))
-            .py(px(4.))
+            .px(px(pad_x))
+            .py(px(pad_y))
             .overflow_hidden()
             .cursor_text()
             .on_mouse_down(
@@ -587,12 +652,15 @@ impl Qurir {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .child(div().text_color(rgb(t.muted)).child("Type"))
+                    .px(px(14.))
+                    .py(px(10.))
+                    .bg(rgb(t.panel))
+                    .border_b_1()
+                    .border_color(rgb(t.border))
+                    .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(t.muted)).child("Auth"))
                     .child(
                         self.labeled(Icon::ChevronDown, label, toolbar::Style::Plain, cx, |this, event, _, _| {
-                            let at = gpui::point(event.position.x, event.position.y + px(14.));
+                            let at = gpui::point(event.position.x, event.position.y + px(16.));
                             this.open_auth_menu(at);
                         })
                         .flex_row_reverse(),
@@ -615,50 +683,53 @@ impl Qurir {
         Some(self.icon_button(icon, tip, cx, |this, _, window, cx| this.run_command("table", window, cx)))
     }
 
-    /// `200 OK` in its colour, then time and size; hovering the time shows
-    /// how long the server took to answer and how long the download took.
+    /// Soft-tinted semantic status pill (`200 OK`), plus monospace latency and size.
     fn render_status_info(&self) -> Div {
         let t = &self.theme;
-        let size = self.settings.ui_font_size;
         if let Some(started) = self.active_send_started() {
-            return div().text_color(rgb(t.muted)).child(format!("Sending… {:.1}s  ·  Esc to cancel", started.elapsed().as_secs_f32()));
+            return div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.))
+                .text_color(rgb(t.muted))
+                .child(div().size(px(7.)).rounded_full().bg(rgb(t.focus_ring)))
+                .child(format!("Sending… {:.1}s", started.elapsed().as_secs_f32()));
         }
         let Some(status) = &self.status_line else { return div() };
         let color = t.status_color(status.code);
         let pill = div()
             .flex_shrink_0()
-            .px(px(7.))
-            .py(px(1.))
-            .rounded(px(4.))
+            .px(px(8.))
+            .py(px(2.))
+            .rounded_full()
             .border_1()
-            .border_color(rgb(t.strong_border))
-            .bg(rgb(color))
-            .text_color(rgb(t.bg))
+            .border_color(gpui::rgba((color << 8) | 0x48))
+            .bg(gpui::rgba((color << 8) | 0x1E))
+            .text_color(rgb(color))
+            .font_family(self.editor_font.clone())
             .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(size - 2.))
-            .shadow(t.hard_shadow(2.))
+            .text_size(px(11.5))
             .child(status.label.clone());
-        let (font, fg, bg, border) = (self.ui_font.clone(), t.fg, t.surface, t.strong_border);
+        let (font, fg, bg, border, shadow) = (self.ui_font.clone(), t.fg, t.surface, t.strong_border, t.popover_shadow());
         let timing = status.timing.map(|(total, waiting)| {
             let tip: SharedString = if waiting.is_zero() {
                 format!("Total {} ms", total.as_millis()).into()
             } else {
                 let download = total.saturating_sub(waiting);
-                format!(
-                    "Waiting for the server {} ms  ·  download {} ms  ·  total {} ms",
-                    waiting.as_millis(),
-                    download.as_millis(),
-                    total.as_millis()
-                )
-                .into()
+                format!("TTFB {} ms  ·  download {} ms  ·  total {} ms", waiting.as_millis(), download.as_millis(), total.as_millis())
+                    .into()
             };
             let font = font.clone();
+            let shadow = shadow.clone();
             div()
                 .id("timing")
                 .flex_shrink_0()
+                .font_family(self.editor_font.clone())
+                .text_size(px(12.))
                 .text_color(rgb(t.muted))
                 .child(format!("{} ms", total.as_millis()))
-                .tooltip(move |_, cx| cx.new(|_| toolbar::Tip::new(tip.clone(), font.clone(), fg, bg, border)).into())
+                .tooltip(move |_, cx| cx.new(|_| toolbar::Tip::new(tip.clone(), font.clone(), fg, bg, border, shadow.clone())).into())
         });
         div()
             .flex()
@@ -667,39 +738,52 @@ impl Qurir {
             .min_w(px(0.))
             .child(pill)
             .children(timing)
-            .children(status.size.map(|s| div().flex_shrink_0().text_color(rgb(t.muted)).child(human_size(s))))
-            .children(status.note.clone().map(|n| div().min_w(px(0.)).truncate().text_color(rgb(t.muted)).child(n)))
+            .children(status.size.map(|s| {
+                div().flex_shrink_0().font_family(self.editor_font.clone()).text_size(px(12.)).text_color(rgb(t.muted)).child(human_size(s))
+            }))
+            .children(status.note.clone().map(|n| div().min_w(px(0.)).truncate().text_size(px(12.)).text_color(rgb(t.muted)).child(n)))
     }
 
     /// Tabs under `pane`; clicking one switches to it.
-    pub(super) fn render_tabs(&self, pane: Pane, labels: &[&str], active: usize, right: Option<Div>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_tabs(
+        &self,
+        pane: Pane,
+        tabs: &[(&str, Option<usize>, bool)],
+        active: usize,
+        right: Option<Div>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let t = &self.theme;
         let focused = self.pane == pane;
         div()
             .flex()
             .items_center()
-            .gap(px(14.))
-            .px(px(10.))
-            .h(px(30.))
+            .gap(px(18.))
+            .px(px(14.))
+            .h(px(PANE_TAB_HEIGHT))
+            .flex_shrink_0()
             .overflow_hidden()
             .border_b_1()
             .border_color(rgb(t.border))
-            .children(labels.iter().enumerate().map(|(i, label)| {
+            .children(tabs.iter().enumerate().map(|(i, &(label, count, dot))| {
                 let on = i == active;
                 div()
                     .h_full()
                     .flex_shrink_0()
                     .flex()
                     .items_center()
+                    .gap(px(6.))
                     .border_b_2()
                     .border_color(rgb(if on && focused {
-                        t.accent
+                        t.focus_ring
                     } else if on {
                         t.muted
                     } else {
                         t.bg
                     }))
+                    .when(on, |d| d.font_weight(FontWeight::MEDIUM))
                     .text_color(rgb(if on { t.fg } else { t.muted }))
+                    .when(!on, |d| d.hover(|d| d.text_color(rgb(t.fg))))
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -710,6 +794,20 @@ impl Qurir {
                         }),
                     )
                     .child(label.to_string())
+                    .when_some(count.filter(|&n| n > 0), |d, n| {
+                        d.child(
+                            div()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded_full()
+                                .bg(rgb(t.surface))
+                                .font_family(self.editor_font.clone())
+                                .text_size(px(10.5))
+                                .text_color(rgb(t.muted))
+                                .child(n.to_string()),
+                        )
+                    })
+                    .when(dot, |d| d.child(div().size(px(6.)).rounded_full().bg(rgb(t.focus_ring))))
             }))
             .child(div().flex_1())
             .children(right)
@@ -722,39 +820,67 @@ impl Qurir {
         }
         let t = &self.theme;
         let size = self.settings.ui_font_size;
-        let name = self.body_type_name();
-        let hint = if name == "multipart" { "  ·  name=@file" } else { "" };
+        let short = self.body_type_name();
+        let label: String = match short.as_str() {
+            "json" => "JSON".into(),
+            "text" => "Text".into(),
+            "xml" => "XML".into(),
+            "html" => "HTML".into(),
+            "form" => "Form".into(),
+            "multipart" => "Multipart · name=@file".into(),
+            "none" => "No body".into(),
+            other => other.into(),
+        };
         Some(
             div()
                 .flex()
                 .items_center()
-                .gap(px(4.))
-                .px(px(6.))
-                .py(px(1.))
-                .rounded(px(4.))
-                .text_color(rgb(t.muted))
+                .gap(px(5.))
+                .px(px(8.))
+                .py(px(2.))
+                .rounded(px(5.))
+                .border_1()
+                .border_color(rgb(t.border))
+                .bg(rgb(t.panel))
+                .text_size(px(12.))
+                .text_color(rgb(t.fg))
                 .cursor_pointer()
-                .hover(|d| d.bg(rgb(t.surface)).text_color(rgb(t.fg)))
+                .hover(|d| d.bg(rgb(t.surface)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                        let at = gpui::point(event.position.x, event.position.y + px(14.));
+                        let at = gpui::point(event.position.x, event.position.y + px(16.));
                         this.open_body_menu(at);
                         cx.stop_propagation();
                         cx.notify();
                     }),
                 )
-                .child(format!("{name}{hint}"))
+                .child(label)
                 .child(Icon::ChevronDown.draw(size - 3., t.muted)),
         )
     }
 
-    /// Every tab closed: what you can do from here.
+    fn kbd_chip(&self, keys: &str) -> Div {
+        let t = &self.theme;
+        div()
+            .px(px(6.))
+            .py(px(1.))
+            .rounded(px(4.))
+            .bg(rgb(t.surface))
+            .border_1()
+            .border_color(rgb(t.border))
+            .font_family(self.editor_font.clone())
+            .text_size(px(11.))
+            .text_color(rgb(t.muted))
+            .child(keys.to_string())
+    }
+
+    /// Every tab closed: calm Bruno-style empty state card.
     fn render_no_tabs(&self, cx: &mut Context<Self>) -> Div {
         let t = &self.theme;
         let find_key = if self.settings.vim { "Space ff" } else { "Ctrl-P" };
         let row = |button: Div, keys: &str| {
-            div().flex().items_center().gap(px(12.)).child(button.w(px(220.))).child(div().text_color(rgb(t.muted)).child(keys.to_string()))
+            div().flex().items_center().justify_between().gap(px(16.)).w(px(300.)).child(button).child(self.kbd_chip(keys))
         };
         div()
             .flex_1()
@@ -764,7 +890,27 @@ impl Qurir {
             .items_center()
             .justify_center()
             .gap(px(10.))
-            .child(div().pb(px(6.)).text_color(rgb(t.muted)).child("No open requests"))
+            .child(
+                div()
+                    .size(px(44.))
+                    .mb(px(4.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(t.border))
+                    .bg(rgb(t.panel))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::Send.draw(18., t.muted)),
+            )
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.fg)).child("No open requests"))
+            .child(
+                div()
+                    .pb(px(8.))
+                    .text_size(px(12.5))
+                    .text_color(rgb(t.muted))
+                    .child("Create a request, open one from the sidebar, or paste cURL."),
+            )
             .child(row(
                 self.labeled(Icon::Plus, "New request", toolbar::Style::Plain, cx, |this, _, _, _| {
                     this.open_in_tab(None);
@@ -780,67 +926,91 @@ impl Qurir {
             ))
             .when(!self.closed_tabs.is_empty(), |d| {
                 d.child(row(
-                    self.labeled(Icon::Import, "Reopen the last tab", toolbar::Style::Plain, cx, |this, _, _, _| this.reopen_tab()),
+                    self.labeled(Icon::Import, "Reopen last tab", toolbar::Style::Plain, cx, |this, _, _, _| this.reopen_tab()),
                     "Ctrl-Shift-T",
                 ))
             })
     }
 
-    /// What to press, shown in the empty response pane until the first send.
+    /// Calm Bruno-style empty response state before the first send.
     fn render_hints(&self) -> Div {
-        const PLAIN: &[(&str, &str)] = &[
-            ("Ctrl-Enter", "send"),
-            ("Ctrl-P", "find a request"),
-            ("Ctrl-Shift-P", "all commands"),
-            ("Ctrl-E", "switch environment"),
-            ("Ctrl-V", "in the URL bar: paste a curl command"),
-            ("Right-click", "more actions"),
-            ("Ctrl-,", "settings (turn on vim keys there)"),
-        ];
-        const HINTS: &[(&str, &str)] = &[
-            ("Ctrl-Enter", "send"),
-            ("Space ff", "find a request"),
-            ("Space fa", "search all workspaces"),
-            ("Space fe", "switch environment"),
-            ("Ctrl-h/j/k/l", "move between panes"),
-            ("Tab", "next tab"),
-            (":", "commands  (Tab completes)"),
-            ("Space ,", "settings"),
-            (":help", "everything else"),
-        ];
         let t = &self.theme;
-        let hints = if self.settings.vim { HINTS } else { PLAIN };
-        div().absolute().inset_0().flex().items_center().justify_center().child(div().flex().flex_col().gap(px(4.)).children(
-            hints.iter().map(|(keys, what)| {
+        let chips: &[(&str, &str)] = if self.settings.vim {
+            &[("Ctrl-Enter", "Send"), ("Space ff", "Find"), ("Space fe", "Env"), (":help", "All keys")]
+        } else {
+            &[("Ctrl-Enter", "Send"), ("Ctrl-P", "Find"), ("Ctrl-E", "Env"), ("Ctrl-/", "Shortcuts")]
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .size(px(44.))
+                    .mb(px(2.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(t.border))
+                    .bg(rgb(t.panel))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::Send.draw(18., t.muted)),
+            )
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.fg)).child("Hit Send to get a response"))
+            .child(
+                div()
+                    .pb(px(6.))
+                    .text_size(px(12.5))
+                    .text_color(rgb(t.muted))
+                    .child("Paste any cURL command into the URL bar to import it instantly."),
+            )
+            .child(div().flex().flex_wrap().justify_center().gap(px(12.)).children(chips.iter().map(|(keys, what)| {
                 div()
                     .flex()
-                    .gap(px(14.))
-                    .child(div().w(px(120.)).flex().justify_end().text_color(rgb(t.accent)).child(*keys))
-                    .child(div().text_color(rgb(t.muted)).child(*what))
-            }),
-        ))
+                    .items_center()
+                    .gap(px(6.))
+                    .child(self.kbd_chip(keys))
+                    .child(div().text_size(px(12.)).text_color(rgb(t.muted)).child(*what))
+            })))
     }
 
     /// While typing after `:`: what fits, above the command line, each
-    /// command with what it does. The first is what Tab takes.
-    fn render_command_hints(&self, viewport_w: f32) -> Div {
+    /// command with what it does. The first is what Tab takes; clicking any row picks it.
+    fn render_command_hints(&self, viewport_w: f32, cx: &mut Context<Self>) -> Div {
         let t = &self.theme;
         let width = (viewport_w - 16.).clamp(280., 560.);
         let rows = self.command_hints.iter().enumerate().map(|(i, item)| {
             let what = super::commands::COMMANDS.iter().find(|(name, _)| name == item).map(|(_, what)| *what);
+            let chosen = item.clone();
             div()
                 .flex()
+                .items_center()
                 .gap(px(14.))
                 .px(px(10.))
-                .py(px(1.))
+                .py(px(3.))
+                .cursor_pointer()
                 .when(i == 0, |d| d.bg(rgb(t.selection)))
+                .hover(|d| d.bg(rgb(t.selection)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.pick_command_hint(chosen.clone(), window, cx);
+                        cx.notify();
+                    }),
+                )
                 .child(div().min_w(px(120.)).flex_shrink_0().text_color(rgb(if i == 0 { t.fg } else { t.accent })).child(item.clone()))
                 .children(what.map(|w| div().min_w(px(0.)).truncate().text_color(rgb(t.muted)).child(w)))
                 .when(i == 0, |d| d.child(div().flex_1()).child(div().flex_shrink_0().text_color(rgb(t.muted)).child("Tab")))
         });
         div()
             .absolute()
-            .bottom(px(28.))
+            .bottom(px(26.))
             .left(px(8.))
             .w(px(width))
             .py(px(4.))
@@ -849,8 +1019,8 @@ impl Qurir {
             .bg(rgb(t.surface))
             .border_1()
             .border_color(rgb(t.strong_border))
-            .rounded(px(6.))
-            .shadow(t.hard_shadow(4.))
+            .rounded(px(8.))
+            .shadow(t.popover_shadow())
             .children(rows)
     }
 
@@ -891,7 +1061,16 @@ impl Qurir {
 
     pub(super) fn render_status(&self, viewport_w: f32, cx: &mut Context<Self>) -> Div {
         let t = &self.theme;
-        let bar = div().h(px(26.)).px(px(10.)).flex().items_center().gap(px(12.)).bg(rgb(t.panel)).border_t_1().border_color(rgb(t.border));
+        let bar = div()
+            .h(px(STATUS_BAR_HEIGHT))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .bg(rgb(t.panel))
+            .border_t_1()
+            .border_color(rgb(t.border))
+            .text_size(px(11.5));
 
         if let Some(command) = &self.command {
             let (before, after) = command.split();
@@ -905,7 +1084,7 @@ impl Qurir {
             let bar = bar.gap(px(0.)).child(line);
             return match command.menu() {
                 Some(menu) => div().flex().flex_col().child(self.render_command_menu(menu)).child(bar),
-                None if !self.command_hints.is_empty() => div().relative().child(self.render_command_hints(viewport_w)).child(bar),
+                None if !self.command_hints.is_empty() => div().relative().child(self.render_command_hints(viewport_w, cx)).child(bar),
                 None => bar,
             };
         }
@@ -953,49 +1132,50 @@ impl Qurir {
 
         let pending = editor.map(|e| e.pending_keys()).unwrap_or_default();
         let recording = editor.and_then(|e| e.recording()).map(|r| format!("recording @{r}"));
-        let env_name = self.environment.clone().unwrap_or_else(|| "no env".into());
+        let breadcrumb = self.current.clone();
 
         let vim = self.settings.vim;
-        bar.when(vim, |d| d.child(div().px(px(6.)).bg(rgb(mode_color)).text_color(rgb(t.bg)).child(mode_name)))
-            .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(middle))
-            .children(recording.map(|r| div().text_color(rgb(t.error)).child(r)))
-            .when(!pending.is_empty(), |d| d.child(div().text_color(rgb(t.muted)).child(pending)))
-            .when(!self.trusted && self.has_scripts, |d| {
-                d.child(
-                    div()
-                        .px(px(6.))
-                        .rounded(px(3.))
-                        .cursor_pointer()
-                        .text_color(rgb(t.warning))
-                        .hover(|s| s.bg(rgb(t.surface)))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                                cx.stop_propagation();
-                                this.run_command("trust", window, cx);
-                                cx.notify();
-                            }),
-                        )
-                        .child("scripts off (click to trust)"),
-                )
-            })
-            .child(
+        bar.when(vim, |d| {
+            d.child(
                 div()
                     .px(px(6.))
-                    .rounded(px(3.))
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .font_family(self.editor_font.clone())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(10.5))
+                    .bg(rgb(mode_color))
+                    .text_color(rgb(t.bg))
+                    .child(mode_name),
+            )
+        })
+        .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(middle))
+        .children(recording.map(|r| div().text_color(rgb(t.error)).child(r)))
+        .when(!pending.is_empty(), |d| d.child(div().font_family(self.editor_font.clone()).text_color(rgb(t.muted)).child(pending)))
+        .when(!self.trusted && self.has_scripts, |d| {
+            d.child(
+                div()
+                    .px(px(6.))
+                    .py(px(1.))
+                    .rounded(px(4.))
                     .cursor_pointer()
-                    .text_color(rgb(self.env_color().unwrap_or(t.syntax.variable)))
-                    .hover(|s| s.bg(rgb(t.surface)))
+                    .bg(gpui::rgba((t.warning << 8) | 0x1E))
+                    .text_color(rgb(t.warning))
+                    .hover(|s| s.opacity(0.85))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        cx.listener(|this, _: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
-                            this.open_env_menu(event.position);
+                            this.run_command("trust", window, cx);
                             cx.notify();
                         }),
                     )
-                    .child(env_name),
+                    .child("Scripts off · Trust"),
             )
+        })
+        .children(
+            breadcrumb.map(|id| div().max_w(px(260.)).truncate().font_family(self.editor_font.clone()).text_color(rgb(t.muted)).child(id)),
+        )
     }
 
     pub(super) fn render_picker(&self, window_size: gpui::Size<gpui::Pixels>, cx: &mut Context<Self>) -> Option<Div> {
@@ -1009,22 +1189,32 @@ impl Qurir {
         let first = picker.first_visible();
         let rows = picker.visible().enumerate().map(|(n, (item, selected, hits))| {
             let row = first + n;
-            // Matched letters in the accent colour, like Postman and Telescope.
+            // Matched letters in the focus_ring colour so they stay clearly visible in Geist Dark & Light.
             let highlights: Vec<_> = item
                 .label
                 .char_indices()
                 .enumerate()
                 .filter(|(n, _)| hits.binary_search(n).is_ok())
                 .map(|(_, (byte, ch))| {
-                    (byte..byte + ch.len_utf8(), HighlightStyle { color: Some(rgb(t.accent).into()), ..Default::default() })
+                    (
+                        byte..byte + ch.len_utf8(),
+                        HighlightStyle {
+                            color: Some(rgb(t.focus_ring).into()),
+                            font_weight: Some(FontWeight::SEMIBOLD),
+                            ..Default::default()
+                        },
+                    )
                 })
                 .collect();
             let label = StyledText::new(item.label.clone()).with_highlights(highlights);
             div()
                 .flex()
+                .items_center()
                 .gap(px(12.))
+                .mx(px(6.))
                 .px(px(10.))
-                .py(px(2.))
+                .py(px(6.))
+                .rounded(px(6.))
                 .cursor_pointer()
                 .when(selected, |d| d.bg(rgb(t.selection)))
                 .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
@@ -1049,7 +1239,7 @@ impl Qurir {
                     }),
                 )
                 .child(div().flex_shrink_0().max_w(px(330.)).truncate().text_color(rgb(if selected { t.fg } else { t.muted })).child(label))
-                .child(div().flex_1().min_w(px(0.)).truncate().text_color(rgb(t.muted)).child(item.detail.clone()))
+                .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(12.5)).text_color(rgb(t.muted)).child(item.detail.clone()))
         });
         let rows: Vec<Div> = rows.collect();
         let empty = rows.is_empty();
@@ -1061,7 +1251,7 @@ impl Qurir {
             }
         };
         Some(
-            super::menus::backdrop(cx, close).flex().justify_center().pt(px(top_pad)).child(
+            super::menus::backdrop_scrim(cx, t.scrim(), close).flex().justify_center().pt(px(top_pad)).child(
                 div()
                     .on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()))
                     .h_auto()
@@ -1069,38 +1259,55 @@ impl Qurir {
                     .bg(rgb(t.surface))
                     .border_1()
                     .border_color(rgb(t.strong_border))
-                    .rounded(px(6.))
-                    .shadow(t.hard_shadow(4.))
+                    .rounded(px(10.))
+                    .shadow(t.elevated_shadow())
                     .py(px(6.))
                     .flex()
                     .flex_col()
                     .child(
                         div()
                             .flex()
-                            .px(px(10.))
-                            .pb(px(6.))
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(14.))
+                            .py(px(8.))
                             .mb(px(4.))
                             .border_b_1()
                             .border_color(rgb(t.border))
+                            .child(Icon::Search.draw(self.settings.ui_font_size, t.muted))
+                            .child(div().text_color(rgb(t.fg)).child(picker.query.clone()))
+                            .child(div().w(px(2.)).h(px(16.)).bg(rgb(t.focus_ring)))
+                            .child(div().flex_1())
                             .child(
                                 div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(t.accent))
-                                    .child(format!("{}  ", picker.kind.title())),
+                                    .px(px(7.))
+                                    .py(px(1.))
+                                    .rounded_full()
+                                    .bg(rgb(t.panel))
+                                    .border_1()
+                                    .border_color(rgb(t.border))
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.muted))
+                                    .child(picker.kind.title()),
                             )
-                            .child(div().text_color(rgb(t.fg)).child(format!("› {}", picker.query)))
-                            .child(div().w(px(2.)).h(px(16.)).bg(rgb(t.cursor)))
-                            .child(div().flex_1())
-                            .child(div().text_color(rgb(t.muted)).child(picker.match_count().to_string())),
+                            .child(
+                                div()
+                                    .font_family(self.editor_font.clone())
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(t.muted))
+                                    .child(picker.match_count().to_string()),
+                            ),
                     )
                     .child(
                         div()
                             .id("picker-rows")
                             .flex()
                             .flex_col()
+                            .gap(px(1.))
                             .max_h(px(max_list_h))
                             .overflow_y_scroll()
-                            .when(empty, |d| d.child(div().px(px(12.)).py(px(8.)).text_color(rgb(t.muted)).child("No matching results")))
+                            .when(empty, |d| d.child(div().px(px(14.)).py(px(10.)).text_color(rgb(t.muted)).child("No matching results")))
                             .children(rows),
                     ),
             ),
@@ -1112,30 +1319,37 @@ impl Render for Qurir {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let line_height = self.line_height();
         let height = f32::from(window.viewport_size().height);
-        // Top bar, request bar, tab bar and status bar, plus padding.
-        let pane_lines = ((height - toolbar::TOP_BAR_HEIGHT - tabs::TAB_STRIP_HEIGHT - (line_height + 22.) - 30. - 26. - 12.) / line_height)
-            .floor()
-            .max(1.) as usize;
+        let url_bar_outer = self.request_bar_height() + 17.;
+        // Top bar, tab strip, URL bar, pane tabs, status bar, and inner padding.
+        let req_avail_h =
+            (height - toolbar::TOP_BAR_HEIGHT - tabs::TAB_STRIP_HEIGHT - url_bar_outer - PANE_TAB_HEIGHT - STATUS_BAR_HEIGHT - 12.)
+                .max(line_height);
+        let resp_avail_h = (req_avail_h - toolbar::RESPONSE_TOOLBAR_HEIGHT).max(line_height);
+        let pane_lines = (req_avail_h / line_height).floor().max(1.) as usize;
+        let resp_lines = (resp_avail_h / line_height).floor().max(1.) as usize;
+        let table_row_h = (line_height + 8.).round().max(30.);
+        let table_lines = ((req_avail_h - table_row_h * 2.) / table_row_h).floor().max(1.) as usize;
         let width = f32::from(window.viewport_size().width);
         let right = width - if self.sidebar_open { self.sidebar_width } else { 0. };
         let request_width = right * self.request_share - 18.;
         let response_width = right * (1. - self.request_share) - 18.;
         let font_size = self.settings.editor_font_size;
         for p in [&mut self.body, &mut self.headers, &mut self.params] {
-            p.fit(request_width, pane_lines, font_size);
+            let lines = if p.is_table() { table_lines } else { pane_lines };
+            p.fit(request_width, lines, font_size);
         }
         for p in [&mut self.response, &mut self.response_headers, &mut self.response_sent] {
-            p.fit(response_width, pane_lines, font_size);
+            p.fit(response_width, resp_lines, font_size);
         }
         // The auth fields sit under the type row.
-        self.auth.fit(request_width, pane_lines.saturating_sub(2).max(1), font_size);
+        self.auth.fit(request_width, table_lines.saturating_sub(1).max(1), font_size);
         // Method, Send and Save take the rest of the request bar.
-        self.url.fit((right - 250.).max(120.), 1, font_size);
+        self.url.fit((right - 260.).max(120.), 1, font_size);
         // Keep the environment modal's editor fitted to its 680px × 14-line box.
         if let Some(env) = &mut self.env_editor {
             env.text.fit(env_editor::ENV_EDITOR_WIDTH - 16., env_editor::ENV_EDITOR_LINES, font_size);
         }
-        let row_h = (self.settings.ui_font_size * 1.6).round();
+        let row_h = self.sidebar_row_height();
         let chains_h = if self.workspace.chains.is_empty() {
             0.
         } else if self.chains_open {
@@ -1143,7 +1357,9 @@ impl Render for Qurir {
         } else {
             row_h + 2.
         };
-        let sidebar_rows = ((height - toolbar::TOP_BAR_HEIGHT - tabs::TAB_STRIP_HEIGHT - 26. - chains_h) / row_h).floor().max(1.) as usize;
+        let sidebar_rows = ((height - toolbar::TOP_BAR_HEIGHT - tabs::TAB_STRIP_HEIGHT - STATUS_BAR_HEIGHT - chains_h - 12.) / row_h)
+            .floor()
+            .max(1.) as usize;
 
         let t = self.theme.clone();
         let sidebar = self.sidebar_open.then(|| self.render_sidebar(sidebar_rows, cx).child(self.sidebar_grip(cx)));
@@ -1182,18 +1398,18 @@ impl Render for Qurir {
         let status = self.render_status_info();
 
         let request_tab = self.request_tab.index();
-        let count = |p: &TextPane, name: &str| match Self::row_count(p) {
-            0 => name.to_string(),
-            n => format!("{name} {n}"),
-        };
-        let auth_label = if matches!(self.auth_kind.as_str(), "inherit" | "none") { "Auth".to_string() } else { "Auth ●".to_string() };
-        let request_labels = ["Body".to_string(), count(&self.headers, "Headers"), count(&self.params, "Params"), auth_label];
-        let request_labels: Vec<&str> = request_labels.iter().map(String::as_str).collect();
+        let auth_on = !matches!(self.auth_kind.as_str(), "inherit" | "none");
+        let request_tabs: [(&str, Option<usize>, bool); 4] = [
+            ("Body", None, false),
+            ("Headers", Some(Self::row_count(&self.headers)), false),
+            ("Params", Some(Self::row_count(&self.params)), false),
+            ("Auth", None, auth_on),
+        ];
         let request_right =
             div().flex().items_center().gap(px(6.)).children(self.render_body_type(cx)).children(self.render_table_toggle(cx));
         let response_tab = self.response_tab.index();
-        let response_headers_label = count(&self.response_headers, "Headers");
-        let response_labels = ["Response", response_headers_label.as_str(), "Sent"];
+        let response_tabs: [(&str, Option<usize>, bool); 3] =
+            [("Response", None, false), ("Headers", Some(Self::row_count(&self.response_headers)), false), ("Sent", None, false)];
 
         div()
             .size_full()
@@ -1240,7 +1456,7 @@ impl Render for Qurir {
                                             .flex_col()
                                             .border_r_1()
                                             .border_color(rgb(t.border))
-                                            .child(self.render_tabs(Pane::Request, &request_labels, request_tab, Some(request_right), cx))
+                                            .child(self.render_tabs(Pane::Request, &request_tabs, request_tab, Some(request_right), cx))
                                             .child(request_area)
                                             .child(self.split_grip(cx)),
                                     )
@@ -1250,10 +1466,8 @@ impl Render for Qurir {
                                             .min_w(px(0.))
                                             .flex()
                                             .flex_col()
-                                            .child({
-                                                let actions = self.render_response_actions(status, cx);
-                                                self.render_tabs(Pane::Response, &response_labels, response_tab, Some(actions), cx)
-                                            })
+                                            .child(self.render_tabs(Pane::Response, &response_tabs, response_tab, Some(status), cx))
+                                            .child(self.render_response_toolbar(cx))
                                             .child(response_area),
                                     ),
                             )
@@ -1278,3 +1492,6 @@ fn menu_label(item: &str) -> &str {
         None => item,
     }
 }
+
+const PANE_TAB_HEIGHT: f32 = 36.;
+const STATUS_BAR_HEIGHT: f32 = 24.;

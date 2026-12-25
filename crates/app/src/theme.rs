@@ -67,6 +67,43 @@ fn blend(a: u32, b: u32, t: f32) -> u32 {
     (channel(16) << 16) | (channel(8) << 8) | channel(0)
 }
 
+fn relative_luminance(rgb: u32) -> f32 {
+    let lin = |c: u32| {
+        let s = c as f32 / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin((rgb >> 16) & 0xff) + 0.7152 * lin((rgb >> 8) & 0xff) + 0.0722 * lin(rgb & 0xff)
+}
+
+fn contrast_ratio(a: u32, b: u32) -> f32 {
+    let (la, lb) = (relative_luminance(a), relative_luminance(b));
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Nudges `color` toward `toward` (and then `extreme` if needed) so it meets `min_ratio` against every background.
+fn ensure_contrast(color: u32, bgs: &[u32], toward: u32, extreme: u32, min_ratio: f32) -> u32 {
+    let ok = |c: u32| bgs.iter().all(|&bg| contrast_ratio(c, bg) >= min_ratio);
+    if ok(color) {
+        return color;
+    }
+    let target = if ok(toward) { toward } else { extreme };
+    let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
+    for _ in 0..12 {
+        let mid = (lo + hi) * 0.5;
+        if ok(blend(color, target, mid)) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    blend(color, target, hi)
+}
+
 /// What the UI paints with. Derived from a [`Palette`].
 #[derive(Debug, Clone)]
 #[allow(dead_code)] // name and appearance are for user themes and future UI
@@ -77,10 +114,10 @@ pub struct Theme {
     pub panel: u32,
     pub surface: u32,
     pub border: u32,
-    /// High-contrast border for interactive controls, buttons, and floating panels.
+    /// Crisper border for interactive controls, inputs, and floating panels.
     pub strong_border: u32,
-    /// Solid zero-blur offset shadow colour for Vercel-clean neobrutalist elevation.
-    pub shadow: u32,
+    /// Calm semantic focus/highlight colour (Vercel blue in monochrome Geist themes).
+    pub focus_ring: u32,
     pub selection: u32,
     pub fg: u32,
     pub muted: u32,
@@ -110,24 +147,33 @@ pub struct Syntax {
 
 impl Theme {
     pub fn from_palette(p: &Palette) -> Self {
-        // Subtle structural border for inner panes, plus a crisp high-contrast
-        // border & solid zero-blur shadow for interactive controls and popups.
-        let (mix, strong_border, shadow) = match p.appearance {
-            Appearance::Dark => (0.26, blend(p.bg, p.muted, 0.56), blend(p.bg, p.muted, 0.30)),
-            Appearance::Light => (0.28, blend(p.bg, p.fg, 0.86), blend(p.bg, p.fg, 0.90)),
+        let (mix, strong_mix) = match p.appearance {
+            Appearance::Dark => (0.22, 0.42),
+            Appearance::Light => (0.24, 0.46),
         };
+        let surfaces = [p.bg, p.panel, p.surface];
+        let extreme = match p.appearance {
+            Appearance::Dark => 0xfafafa,
+            Appearance::Light => 0x0a0a0a,
+        };
+        // Guarantee readable primary/secondary text and crisp focus highlights across all 22+ themes
+        // (Geist Dark/Light already exceed WCAG AA, so their exact colours stay untouched).
+        let fg = ensure_contrast(p.fg, &surfaces, p.fg, extreme, 4.8);
+        let muted = ensure_contrast(p.muted, &surfaces, fg, extreme, 4.3);
+        let raw_focus = if p.accent == p.fg { p.blue } else { p.accent };
+        let focus_ring = ensure_contrast(raw_focus, &[p.bg, p.surface], fg, extreme, 3.5);
         Self {
             name: p.name.clone(),
             appearance: p.appearance,
             bg: p.bg,
             panel: p.panel,
             surface: p.surface,
-            border: blend(p.bg, p.muted, mix),
-            strong_border,
-            shadow,
+            border: blend(p.bg, muted, mix),
+            strong_border: blend(p.bg, muted, strong_mix),
+            focus_ring,
             selection: p.selection,
-            fg: p.fg,
-            muted: p.muted,
+            fg,
+            muted,
             accent: p.accent,
             cursor: p.accent,
             yank: p.yellow,
@@ -149,12 +195,48 @@ impl Theme {
         }
     }
 
-    /// Crisp zero-blur hard offset shadow for primary buttons, popups, and modals.
-    pub fn hard_shadow(&self, offset: f32) -> Vec<gpui::BoxShadow> {
+    /// Subtle dimmed scrim behind centered modal dialogs.
+    pub fn scrim(&self) -> gpui::Rgba {
+        match self.appearance {
+            Appearance::Dark => gpui::rgba(0x0000_0066),
+            Appearance::Light => gpui::rgba(0x0000_0038),
+        }
+    }
+
+    /// Soft diffused elevation shadow for centered modals and command palettes.
+    pub fn elevated_shadow(&self) -> Vec<gpui::BoxShadow> {
+        let (a1, a2) = match self.appearance {
+            Appearance::Dark => (0x0000_0078, 0x0000_0048),
+            Appearance::Light => (0x0000_0024, 0x0000_0012),
+        };
+        vec![
+            gpui::BoxShadow {
+                color: gpui::Hsla::from(gpui::rgba(a1)),
+                offset: gpui::point(gpui::px(0.), gpui::px(10.)),
+                blur_radius: gpui::px(28.),
+                spread_radius: gpui::px(0.),
+                inset: false,
+            },
+            gpui::BoxShadow {
+                color: gpui::Hsla::from(gpui::rgba(a2)),
+                offset: gpui::point(gpui::px(0.), gpui::px(2.)),
+                blur_radius: gpui::px(8.),
+                spread_radius: gpui::px(0.),
+                inset: false,
+            },
+        ]
+    }
+
+    /// Crisp soft shadow for dropdown menus, tooltips, find bars, and popovers.
+    pub fn popover_shadow(&self) -> Vec<gpui::BoxShadow> {
+        let alpha = match self.appearance {
+            Appearance::Dark => 0x0000_0066,
+            Appearance::Light => 0x0000_001E,
+        };
         vec![gpui::BoxShadow {
-            color: gpui::Hsla::from(gpui::rgb(self.shadow)),
-            offset: gpui::point(gpui::px(offset), gpui::px(offset)),
-            blur_radius: gpui::px(0.),
+            color: gpui::Hsla::from(gpui::rgba(alpha)),
+            offset: gpui::point(gpui::px(0.), gpui::px(4.)),
+            blur_radius: gpui::px(14.),
             spread_radius: gpui::px(0.),
             inset: false,
         }]
@@ -311,6 +393,11 @@ mod tests {
         for p in &all {
             let t = Theme::from_palette(p);
             assert_ne!(t.border, t.selection, "{} border should be distinct from selection", p.name);
+            assert!(contrast_ratio(t.fg, t.bg) >= 4.5, "{} fg/bg contrast too low", p.name);
+            assert!(contrast_ratio(t.fg, t.surface) >= 4.5, "{} fg/surface contrast too low", p.name);
+            assert!(contrast_ratio(t.muted, t.bg) >= 4.2, "{} muted/bg contrast too low", p.name);
+            assert!(contrast_ratio(t.muted, t.surface) >= 4.2, "{} muted/surface contrast too low", p.name);
+            assert!(contrast_ratio(t.focus_ring, t.bg) >= 3.4, "{} focus_ring/bg contrast too low", p.name);
         }
     }
 

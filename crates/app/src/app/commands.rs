@@ -396,7 +396,7 @@ impl Qurir {
                 let (settings, problem) = Settings::load();
                 self.settings = settings;
                 self.refresh_clients();
-                self.ui_font = pick_font(cx, &self.settings.ui_font);
+                self.ui_font = pick_ui_font(cx, &self.settings.ui_font);
                 self.editor_font = pick_font(cx, &self.settings.editor_font);
                 self.path_style = PathStyle::native(&self.settings.wsl_distro, self.settings.wsl_home.as_deref());
                 self.apply_theme(window.appearance());

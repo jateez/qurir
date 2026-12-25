@@ -56,6 +56,7 @@ icons! {
     Monitor => "monitor",
     Moon => "moon",
     Palette => "palette",
+    PanelLeft => "panel-left",
     Pencil => "pencil",
     Plus => "plus",
     Replace => "replace",

@@ -126,7 +126,8 @@ impl Qurir {
                 .rounded_full()
                 .cursor_pointer()
                 .border_2()
-                .border_color(rgb(if on { t.fg } else { t.surface }))
+                .when(on, |d| d.border_color(rgb(t.fg)))
+                .when(!on, |d| d.border_color(gpui::transparent_black()))
                 .when_some(fill, |d, c| d.bg(rgb(c)))
                 .when(fill.is_none(), |d| d.child(Icon::X.draw(12., t.muted)).flex().items_center().justify_center())
                 .on_mouse_down(
@@ -225,8 +226,8 @@ impl Qurir {
             .bg(rgb(t.surface))
             .border_1()
             .border_color(rgb(t.strong_border))
-            .rounded(px(6.))
-            .shadow(t.hard_shadow(4.))
+            .rounded(px(10.))
+            .shadow(t.elevated_shadow())
             .flex()
             .flex_col()
             .child(
@@ -234,12 +235,12 @@ impl Qurir {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .px(px(12.))
-                    .py(px(8.))
+                    .px(px(16.))
+                    .py(px(10.))
                     .border_b_1()
                     .border_color(rgb(t.border))
                     .child(Icon::Layers.draw(size, t.syntax.variable))
-                    .child(div().text_color(rgb(t.fg)).child(editor.name.clone()))
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(t.fg)).child(editor.name.clone()))
                     .when(dirty, |d| d.child(div().size(px(7.)).rounded_full().bg(rgb(t.warning))))
                     .child(div().flex_1())
                     .child(self.render_env_swatches(&editor.name, cx))
@@ -251,18 +252,25 @@ impl Qurir {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .px(px(12.))
-                    .py(px(8.))
+                    .gap(px(10.))
+                    .px(px(16.))
+                    .py(px(10.))
                     .border_t_1()
                     .border_color(rgb(t.border))
-                    .child(div().flex_1().text_color(rgb(t.muted)).child("Use a variable as {{name}} in URLs, headers and bodies"))
+                    .child(div().flex_1().text_size(px(12.)).text_color(rgb(t.muted)).child("Use {{name}} in URLs, headers, and bodies"))
+                    .child(div().text_size(px(11.5)).text_color(rgb(t.muted)).child("Ctrl-S"))
                     .child(self.labeled(Icon::Save, "Save", toolbar::Style::Primary, cx, |this, _, _, _| {
                         let result = this.save_env_editor();
                         this.report(result.map(Some));
                     })),
             );
-        Some(menus::backdrop(cx, |this, _| this.try_close_env_editor()).flex().justify_center().pt(px(top_pad)).child(panel))
+        Some(
+            menus::backdrop_scrim(cx, t.scrim(), |this, _| this.try_close_env_editor())
+                .flex()
+                .justify_center()
+                .pt(px(top_pad))
+                .child(panel),
+        )
     }
 }
 
