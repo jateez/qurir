@@ -63,15 +63,34 @@ jobs:
         run: cargo test --workspace --locked
       - name: Release build
         run: cargo build --release --locked -p qurir
-      - name: Package
-        shell: bash
+      - name: Package & build installer
+        shell: pwsh
         run: |
-          tag="${{ steps.meta.outputs.tag }}"
-          name="qurir-${tag}-windows-x64"
-          mkdir -p dist
-          cp target/release/qurir.exe "dist/$name.exe"
-          (cd dist && sha256sum "$name.exe" > "$name.exe.sha256")
-          cat dist/*.sha256
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $name = "qurir-$tag-windows-x64"
+          $setupName = "$name-setup"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/qurir.exe "dist/$name.exe"
+
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc -and (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
+            $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          }
+          $exeAbs = (Resolve-Path target/release/qurir.exe).Path
+          $distAbs = (Resolve-Path dist).Path
+          & $iscc "/DMyAppVersion=$version" "/DMyExePath=$exeAbs" "/DMyOutputDir=$distAbs" "/DMyOutputBaseFilename=$setupName" installer/qurir.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          foreach ($file in @("$name.exe", "$setupName.exe")) {
+            $hash = (Get-FileHash "dist/$file" -Algorithm SHA256).Hash.ToLower()
+            "$hash  $file" | Out-File "dist/$file.sha256" -Encoding ascii
+          }
+          Get-Content dist/*.sha256
       - name: Publish the release
         shell: bash
         env:
